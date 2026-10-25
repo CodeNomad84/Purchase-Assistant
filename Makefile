@@ -14,8 +14,8 @@ migrate:       ## apply database migrations
 seed:          ## load fictional demo data (idempotent)
 	$(PY) -m procurement.seed
 
-api:           ## run the API on http://localhost:8000 (docs at /docs)
-	.venv/bin/uvicorn procurement.api.main:app --reload --reload-dir src --port 8000
+api:           ## run the API on http://localhost:5000 (docs at /docs)
+	.venv/bin/uvicorn procurement.api.main:app --reload --reload-dir src --port 5000
 
 web:           ## run the frontend on http://localhost:3000
 	# make runs a non-interactive sh, which has no nvm; select Node via nvm if npm is missing.

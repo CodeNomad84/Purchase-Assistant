@@ -20,7 +20,7 @@ uv sync                         # backend dependencies -> .venv
 make db                         # start PostgreSQL
 make migrate                    # create the schema
 make seed                       # load fictional demo data (safe to re-run)
-make api                        # API: http://localhost:8000  (interactive docs: /docs)
+make api                        # API: http://localhost:5000  (interactive docs: /docs)
 ```
 In a second terminal:
 ```bash
