@@ -91,6 +91,25 @@ export function apiPost<T>(path: string, body: unknown, devUser: string): Promis
   );
 }
 
+export function apiPut<T>(path: string, body: unknown, devUser: string): Promise<T> {
+  return request<T>(
+    path,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    },
+    devUser,
+  );
+}
+
+export interface Me {
+  email: string;
+  organization_name: string;
+  roles: string[];
+  permissions: string[];
+}
+
 export function apiUpload<T>(path: string, form: FormData, devUser: string): Promise<T> {
   return request<T>(path, { method: "POST", body: form }, devUser);
 }
@@ -112,6 +131,7 @@ export interface PreviewRow {
   row: number;
   sheet: string;
   action: "create" | "match" | "same_product" | "duplicate_row" | "rejected";
+  status: "accepted" | "review" | "rejected" | "skipped";
   values: Record<string, string | null>;
   flags: string[];
   candidates: string[];

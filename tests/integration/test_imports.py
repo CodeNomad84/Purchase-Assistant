@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from procurement.api.app import create_app
 from procurement.core.config import Settings
+from procurement.core.text import normalize_name
 from procurement.models import (
     AuditLog,
     HistoricalQuote,
@@ -28,6 +29,7 @@ from procurement.models import (
     User,
     UserRoleAssignment,
 )
+from procurement.models.enums import SupplierStatus
 from procurement.seed.run import seed
 from tests.fixtures.builders import make_scanned_pdf
 
@@ -44,6 +46,9 @@ CATALOG_CSV = (
 )
 
 
+EXTRA_SUPPLIERS = ("Northern Bolt Co", "تأمین‌کننده نمونه الف", "تأمین‌کننده نمونه ب")
+
+
 def settings_for(url: str, **kw: Any) -> Settings:
     return Settings(database_url=url, _env_file=None, **kw)
 
@@ -57,6 +62,16 @@ async def make_client(
 ) -> AsyncIterator[Any]:
     async with sessionmaker() as session, session.begin():
         await seed(session)
+        org_id = (await session.execute(select(Organization.id))).scalar_one()
+        for name in EXTRA_SUPPLIERS:  # suppliers must pre-exist: imports never create them
+            session.add(
+                Supplier(
+                    organization_id=org_id,
+                    name=name,
+                    normalized_name=normalize_name(name),
+                    status=SupplierStatus.PENDING_REVIEW,
+                )
+            )
     clients: list[httpx.AsyncClient] = []
 
     def _make(**settings: Any) -> httpx.AsyncClient:
@@ -142,7 +157,7 @@ async def test_preview_writes_nothing_then_confirm_grows_catalog_with_provenance
     }
     assert pv["mapping"]["name"] == "Name" and pv["unmapped_columns"] == []
     c = pv["counts"]
-    assert (c["products_to_create"], c["quotes_to_create"], c["suppliers_to_create"]) == (2, 2, 1)
+    assert (c["products_to_create"], c["quotes_to_create"], c["suppliers_unresolved"]) == (2, 2, 0)
     assert c["rows_total"] == 3 and pv["can_confirm"] and pv["file"]["parser_name"] == "legacy-csv"
     assert await count(sessionmaker, Product) == products_before  # preview wrote nothing
     assert await count(sessionmaker, HistoricalQuote) == 26 + 3
@@ -539,3 +554,282 @@ async def test_catalog_search_filters_pagination_and_escaping(client: httpx.Asyn
         "/api/v1/products/00000000-0000-0000-0000-000000000000", headers=VIEWER
     )
     assert missing.status_code == 404
+
+
+# ------------------------------------------------------------------ Persian catalog slice
+async def _persian_flow(
+    client: httpx.AsyncClient,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    content: bytes,
+    name: str,
+) -> None:
+    from tests.fixtures.persian_demo import HEADERS, MOTOR
+
+    before = await count(sessionmaker, Product)
+    job = (await upload(client, content, name=name)).json()
+    pv = job["preview"]
+    assert job["status"] == "preview"
+    assert pv["mapping"]["name"] == HEADERS[0] and pv["unmapped_columns"] == []
+    c = pv["counts"]
+    assert c["rows_total"] == 9
+    assert c["rows_rejected"] == 4  # no currency, no name, ambiguous 125,000, Jalali date
+    assert c["rows_duplicate"] == 1
+    assert (c["products_to_create"], c["quotes_to_create"], c["suppliers_unresolved"]) == (3, 3, 0)
+    codes = {i["code"] for r in pv["rows"] for i in r["issues"]}
+    assert {
+        "CURRENCY_MISSING",
+        "MISSING_REQUIRED_FIELD",
+        "AMBIGUOUS_DECIMAL",
+        "UNSUPPORTED_CALENDAR",
+    } <= codes
+    assert await count(sessionmaker, Product) == before  # preview wrote nothing
+
+    refused = await confirm(client, job)
+    assert refused.status_code >= 400  # rejected rows need explicit acknowledgement
+    done = (await confirm(client, job, ack=True)).json()
+    assert done["status"] == "confirmed" and done["summary"]["products_created"] == 3
+
+    found = (
+        await client.get("/api/v1/products", params={"q": "الکتروموتور"}, headers=MANAGER)
+    ).json()
+    assert found["total"] == 1
+    motor = found["items"][0]
+    assert motor["name"] == MOTOR and motor["source_name"] == name
+    # Explicit Toman is stored as IRR (x10): 1,850,000 Toman == 18,500,000 IRR == the Rial quote.
+    assert motor["price_ranges"] == [
+        {"currency": "IRR", "lowest": "18500000.0000", "highest": "18500000.0000", "quotes": 2}
+    ]
+    valve = (await client.get("/api/v1/products", params={"q": "شير برقي"}, headers=MANAGER)).json()
+    valve_range = valve["items"][0]["price_ranges"][
+        0
+    ]  # a query typed with Arabic yeh still matches
+    assert valve_range["currency"] == "IRR" and valve_range["lowest"] == "24000000.0000"
+    async with sessionmaker() as session:
+        q = (
+            await session.execute(
+                select(HistoricalQuote).where(HistoricalQuote.unit_price == 24_000_000)
+            )
+        ).scalar_one()
+    assert q.currency == "IRR" and q.raw_fields["raw"]["قیمت واحد"] == "2,400,000 تومان"
+    cable = (await client.get("/api/v1/products", params={"q": "کابل"}, headers=MANAGER)).json()
+    assert cable["items"][0]["needs_review"]
+
+
+async def test_persian_csv_preview_validate_confirm_and_catalog(
+    client: httpx.AsyncClient, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    from tests.fixtures.persian_demo import csv_bytes
+
+    await _persian_flow(client, sessionmaker, csv_bytes(), "fa_demo_catalog.csv")
+
+
+async def test_persian_xlsx_preview_validate_confirm_and_catalog(
+    client: httpx.AsyncClient, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    from tests.fixtures.persian_demo import xlsx_bytes
+
+    await _persian_flow(client, sessionmaker, xlsx_bytes(), "fa_demo_catalog.xlsx")
+
+
+async def test_persian_cancel_saves_nothing(
+    client: httpx.AsyncClient, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    from tests.fixtures.persian_demo import csv_bytes
+
+    before = await count(sessionmaker, Product)
+    job = (await upload(client, csv_bytes(), name="fa_demo_catalog.csv")).json()
+    cancelled = (
+        await client.post(f"/api/v1/imports/{job['id']}/cancel", json={}, headers=MANAGER)
+    ).json()
+    assert cancelled["status"] == "cancelled"
+    assert await count(sessionmaker, Product) == before
+
+
+# ------------------------------------------------------------------ international slice (A1)
+async def suppliers_snapshot(sm: async_sessionmaker[AsyncSession]) -> set[tuple[str, str]]:
+    async with sm() as s:
+        return {(str(i), n) for i, n in (await s.execute(select(Supplier.id, Supplier.name))).all()}
+
+
+async def _intl_flow(
+    client: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], content: bytes, name: str
+) -> None:
+    suppliers_before = await suppliers_snapshot(sm)
+    products_before, quotes_before = await count(sm, Product), await count(sm, HistoricalQuote)
+    job = (await upload(client, content, name=name)).json()
+    pv = job["preview"]
+    assert job["status"] == "preview" and pv["mapping"]["name"] == "Product Name"
+    assert pv["unmapped_columns"] == []
+    c = pv["counts"]
+    assert c["rows_total"] == 13 and c["rows_rejected"] == 4 and c["rows_duplicate"] == 1
+    assert c["products_to_create"] == 7 and c["quotes_to_create"] == 6
+    assert c["quotes_blocked"] == 1 and c["suppliers_unresolved"] == 1
+    assert c["rows_accepted"] + c["rows_review"] + c["rows_rejected"] + c["rows_duplicate"] == 13
+    by_row = {r["row"]: r for r in pv["rows"]}
+    assert by_row[8]["status"] == "review"  # unknown supplier: quote held back for a human
+    assert {i["code"] for i in by_row[8]["issues"]} >= {"SUPPLIER_UNRESOLVED"}
+    assert {r: by_row[r]["status"] for r in (9, 10, 11, 12)} == dict.fromkeys(
+        (9, 10, 11, 12), "rejected"
+    )
+    assert by_row[8]["issues"] and by_row[8]["values"]["supplier_name"] == "Meridian Components LLC"
+    codes = {i["code"] for r in pv["rows"] for i in r["issues"]}
+    assert {
+        "MISSING_REQUIRED_FIELD",
+        "INVALID_DECIMAL",
+        "CURRENCY_MISSING",
+        "AMBIGUOUS_CURRENCY",
+    } <= codes
+    assert "TOMAN_CONVERTED" in codes
+    assert await count(sm, Product) == products_before  # preview wrote nothing
+    assert pv["requires_acknowledgement"]
+
+    refused = await confirm(client, job)  # skipped rows must be acknowledged
+    assert refused.status_code == 409
+    done = (await confirm(client, job, ack=True)).json()
+    assert done["status"] == "confirmed"
+    assert done["summary"]["products_created"] == 7 and done["summary"]["quotes_created"] == 6
+    assert done["summary"]["suppliers_created"] == 0
+    assert done["summary"]["quotes_skipped_supplier_unresolved"] == 1
+    assert await suppliers_snapshot(sm) == suppliers_before  # nothing created, nothing merged
+    assert await count(sm, Product) == products_before + 7
+    assert await count(sm, HistoricalQuote) == quotes_before + 6
+
+    # Product with the unresolved supplier is in the catalog, without any quote.
+    gland = (
+        await client.get("/api/v1/products", params={"q": "DM-CG-M20"}, headers=MANAGER)
+    ).json()
+    assert gland["total"] == 1 and gland["items"][0]["price_ranges"] == []
+    # Currencies stay separate: GBP and USD for the same product, no merged range.
+    gloves = (
+        await client.get("/api/v1/products", params={"q": "DM-GL-NIT-L"}, headers=MANAGER)
+    ).json()
+    ranges = {r["currency"]: r["lowest"] for r in gloves["items"][0]["price_ranges"]}
+    assert ranges == {"GBP": "18.4000", "USD": "21.9000"}
+    # Toman -> IRR x10; original text preserved in the stored raw row.
+    async with sm() as session:
+        q = (
+            await session.execute(select(HistoricalQuote).where(HistoricalQuote.currency == "IRR"))
+        ).scalar_one()
+    assert q.unit_price == 15_000_000 and q.raw_fields["raw"]["Unit Price"] == "1,500,000"
+    assert q.raw_fields["raw"]["Currency"] == "Toman"
+    async with sm() as session:
+        currencies = set((await session.execute(select(HistoricalQuote.currency))).scalars())
+    assert "IRT" not in currencies
+
+
+async def test_international_csv_end_to_end(
+    client: httpx.AsyncClient, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    from tests.fixtures.intl_demo import csv_bytes
+
+    await _intl_flow(client, sessionmaker, csv_bytes(), "intl_demo_catalog.csv")
+
+
+async def test_international_xlsx_end_to_end(
+    client: httpx.AsyncClient, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    from tests.fixtures.intl_demo import xlsx_bytes
+
+    await _intl_flow(client, sessionmaker, xlsx_bytes(), "intl_demo_catalog.xlsx")
+
+
+async def test_international_reconfirm_is_idempotent_and_reupload_is_a_duplicate_file(
+    client: httpx.AsyncClient, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    from tests.fixtures.intl_demo import csv_bytes
+
+    job = (await upload(client, csv_bytes())).json()
+    first = (await confirm(client, job, ack=True)).json()
+    after = [await count(sessionmaker, m) for m in (Product, Supplier, HistoricalQuote)]
+    again = (await confirm(client, job, ack=True)).json()
+    assert again["summary"] == first["summary"]
+    dup = (await upload(client, csv_bytes(), name="renamed.csv")).json()
+    assert dup["duplicate_of_confirmed_import"] is True and dup["id"] == job["id"]
+    assert [await count(sessionmaker, m) for m in (Product, Supplier, HistoricalQuote)] == after
+
+
+async def test_international_cancel_persists_nothing(
+    client: httpx.AsyncClient, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    from tests.fixtures.intl_demo import csv_bytes
+
+    before = [await count(sessionmaker, m) for m in (Product, Supplier, HistoricalQuote)]
+    job = (await upload(client, csv_bytes())).json()
+    r = await client.post(f"/api/v1/imports/{job['id']}/cancel", headers=MANAGER)
+    assert r.json()["status"] == "cancelled"
+    assert (await confirm(client, job, ack=True)).status_code == 409
+    assert [await count(sessionmaker, m) for m in (Product, Supplier, HistoricalQuote)] == before
+
+
+async def test_ambiguous_supplier_blocks_the_quote_and_links_nothing(
+    client: httpx.AsyncClient, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    async with sessionmaker() as session, session.begin():
+        org_id = (await session.execute(select(Organization.id))).scalar_one()
+        for name in ("Twin Supply Co", "TWIN supply co"):
+            session.add(
+                Supplier(
+                    organization_id=org_id,
+                    name=name,
+                    normalized_name=normalize_name(name),
+                    status=SupplierStatus.PENDING_REVIEW,
+                )
+            )
+    csv = HEADER + "Widget A,WA-1,Acme,Parts,pcs,Twin Supply Co,2.50,USD,,,\n"
+    job = (await upload(client, csv.encode())).json()
+    row = job["preview"]["rows"][0]
+    assert row["status"] == "review" and row["issues"][0]["code"] == "SUPPLIER_AMBIGUOUS"
+    assert job["preview"]["counts"]["quotes_to_create"] == 0
+    suppliers = await count(sessionmaker, Supplier)
+    quotes, links = (
+        await count(sessionmaker, HistoricalQuote),
+        await count(sessionmaker, SupplierProduct),
+    )
+    done = (await confirm(client, job, ack=True)).json()
+    assert done["summary"]["products_created"] == 1
+    assert (await count(sessionmaker, Supplier), await count(sessionmaker, HistoricalQuote)) == (
+        suppliers,
+        quotes,
+    )
+    assert await count(sessionmaker, SupplierProduct) == links
+
+
+async def test_supplier_of_another_organization_is_never_linked(
+    client: httpx.AsyncClient, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    async with sessionmaker() as session, session.begin():
+        other = Organization(name="Other Corp", slug="other-corp")
+        session.add(other)
+        await session.flush()
+        session.add(
+            Supplier(
+                organization_id=other.id,
+                name="Foreign Only Supplier",
+                normalized_name=normalize_name("Foreign Only Supplier"),
+                status=SupplierStatus.APPROVED,
+            )
+        )
+    csv = HEADER + "Widget B,WB-1,Acme,Parts,pcs,Foreign Only Supplier,2.50,USD,,,\n"
+    row = (await upload(client, csv.encode())).json()["preview"]["rows"][0]
+    assert row["status"] == "review" and row["issues"][0]["code"] == "SUPPLIER_UNRESOLVED"
+
+
+async def test_organization_default_is_never_used_as_the_currency(
+    client: httpx.AsyncClient,
+) -> None:
+    csv = HEADER + "Widget C,WC-1,Acme,Parts,pcs,Brandt Fasteners GmbH,2.50,,,,\n"
+    row = (await upload(client, csv.encode())).json()["preview"]["rows"][0]
+    assert row["status"] == "rejected" and row["issues"][0]["code"] == "CURRENCY_MISSING"
+
+
+async def test_unlabelled_or_ambiguous_denomination_is_rejected(
+    client: httpx.AsyncClient,
+) -> None:
+    csv = (
+        HEADER
+        + "Widget D,WD-1,Acme,Parts,pcs,Brandt Fasteners GmbH,2.50,Rial,,,\n"
+        + "Widget E,WE-1,Acme,Parts,pcs,Brandt Fasteners GmbH,2.50 rials,,,,\n"
+    )
+    rows = (await upload(client, csv.encode())).json()["preview"]["rows"]
+    assert [r["status"] for r in rows] == ["rejected", "rejected"]
+    assert all(any(i["code"] == "AMBIGUOUS_CURRENCY" for i in r["issues"]) for r in rows)

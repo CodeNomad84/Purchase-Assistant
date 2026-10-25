@@ -8,9 +8,10 @@ import {
   apiUpload,
   type ImportJob,
   type ImportListItem,
-  type PreviewRow,
 } from "@/lib/api";
-import { messages as m } from "@/lib/messages";
+import { useI18n, useMessagesRef } from "@/lib/i18n";
+import { currencyLabel, formatAmount, formatDate, localizeDigits } from "@/lib/format";
+import type { Messages } from "@/lib/messages";
 import { useUser } from "@/lib/user";
 import { Alert, Badge, errorText, humanize } from "@/components/ui";
 
@@ -21,37 +22,15 @@ const ENCODINGS = [
   ["cp1252", "Windows-1252"],
   ["latin-1", "ISO-8859-1"],
   ["utf-16", "UTF-16"],
+  ["cp1256", "Windows-1256 (Arabic/Persian)"],
 ];
-const ACTION_LABEL: Record<PreviewRow["action"], [string, "green" | "blue" | "slate" | "red"]> = {
-  create: ["New product", "green"],
-  match: ["Matches existing", "blue"],
-  same_product: ["Same product as earlier row", "slate"],
-  duplicate_row: ["Duplicate row", "slate"],
-  rejected: ["Rejected", "red"],
+const STATUS_TONE: Record<string, "green" | "blue" | "slate" | "red" | "amber"> = {
+  accepted: "green",
+  review: "amber",
+  rejected: "red",
+  skipped: "slate",
 };
-const COUNT_LABELS: [string, string][] = [
-  ["rows_total", "Rows read"],
-  ["products_to_create", "New products"],
-  ["products_matched_existing", "Matched to existing"],
-  ["products_flagged_for_review", "Flagged for review"],
-  ["possible_duplicates", "Possible duplicates"],
-  ["suppliers_to_create", "New suppliers (pending review)"],
-  ["quotes_to_create", "New quotations"],
-  ["quotes_duplicate", "Quotations already on file"],
-  ["rows_duplicate", "Duplicate rows skipped"],
-  ["rows_rejected", "Rejected rows"],
-];
-const SUMMARY_LABELS: [string, string][] = [
-  ["products_created", "Products created"],
-  ["products_matched_existing", "Matched to existing"],
-  ["aliases_added", "Aliases added"],
-  ["suppliers_created", "Suppliers created"],
-  ["quotes_created", "Quotations created"],
-  ["quotes_skipped_duplicate", "Quotations skipped (already on file)"],
-  ["rows_rejected", "Rows skipped (rejected)"],
-];
-
-function validateFile(file: File): string | null {
+function validateFile(file: File, m: Messages): string | null {
   const lower = file.name.toLowerCase();
   if (!EXTENSIONS.some((e) => lower.endsWith(e))) return m.upload.wrongType;
   if (file.size > MAX_BYTES) return m.upload.tooLarge;
@@ -60,6 +39,10 @@ function validateFile(file: File): string | null {
 
 export default function UploadPage() {
   const { current } = useUser();
+  const { t: m, locale, org } = useI18n();
+  const messagesRef = useMessagesRef();
+  const numberFormat = org?.settings.number_format ?? "locale";
+  const num = (n: number | string) => localizeDigits(String(n), locale);
   const email = current?.email;
   const [job, setJob] = useState<ImportJob | null>(null);
   const [recent, setRecent] = useState<ImportListItem[]>([]);
@@ -75,8 +58,8 @@ export default function UploadPage() {
     if (!email) return;
     apiGet<ImportListItem[]>("/api/v1/imports", email)
       .then(setRecent)
-      .catch((e: unknown) => setError(errorText(e)));
-  }, [email]);
+      .catch((e: unknown) => setError(errorText(e, messagesRef.current)));
+  }, [email, messagesRef]);
   useEffect(loadRecent, [loadRecent]);
 
   const show = (next: ImportJob) => {
@@ -91,7 +74,7 @@ export default function UploadPage() {
     try {
       return await task();
     } catch (e) {
-      setError(errorText(e));
+      setError(errorText(e, m));
       return undefined;
     } finally {
       setBusy(null);
@@ -103,7 +86,7 @@ export default function UploadPage() {
       setError(m.upload.noUser);
       return;
     }
-    const problem = validateFile(file);
+    const problem = validateFile(file, m);
     if (problem) {
       setError(problem);
       return;
@@ -238,7 +221,7 @@ export default function UploadPage() {
           {busy}
         </p>
       )}
-      {error && <Alert title="Request failed" message={error} />}
+      {error && <Alert title={m.upload.requestFailed} message={error} />}
 
       {job && pv && (
         <section aria-labelledby="job-title" className="space-y-5 rounded-lg border border-slate-200 bg-white p-4">
@@ -251,26 +234,26 @@ export default function UploadPage() {
                 job.status === "confirmed" ? "green" : job.status === "failed" ? "red" : job.status === "cancelled" ? "slate" : "amber"
               }
             >
-              {job.status}
+              {m.upload.status[job.status] ?? job.status}
             </Badge>
           </div>
 
           <dl className="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2">
-            <div><dt className="inline text-slate-500">Format: </dt><dd className="inline">{pv.file.kind.toUpperCase()}</dd></div>
-            <div><dt className="inline text-slate-500">Size: </dt><dd className="inline">{(pv.file.size_bytes / 1024).toFixed(1)} KB</dd></div>
-            <div><dt className="inline text-slate-500">Parser: </dt><dd className="inline">{pv.file.parser_name} {pv.file.parser_version}</dd></div>
-            <div><dt className="inline text-slate-500">Provenance (SHA-256): </dt><dd className="inline font-mono text-xs">{pv.file.sha256.slice(0, 16)}…</dd></div>
+            <div><dt className="inline text-slate-500">{m.upload.info.format}: </dt><dd className="inline">{pv.file.kind.toUpperCase()}</dd></div>
+            <div><dt className="inline text-slate-500">{m.upload.info.size}: </dt><dd className="inline">{num((pv.file.size_bytes / 1024).toFixed(1))} KB</dd></div>
+            <div><dt className="inline text-slate-500">{m.upload.info.parser}: </dt><dd className="inline" dir="ltr">{pv.file.parser_name} {pv.file.parser_version}</dd></div>
+            <div><dt className="inline text-slate-500">{m.upload.info.provenance}: </dt><dd className="inline font-mono text-xs" dir="ltr">{pv.file.sha256.slice(0, 16)}…</dd></div>
             {pv.options.encoding && (
-              <div><dt className="inline text-slate-500">Encoding / delimiter: </dt><dd className="inline">{pv.options.encoding} / {pv.options.delimiter === "\t" ? "tab" : pv.options.delimiter}</dd></div>
+              <div><dt className="inline text-slate-500">{m.upload.info.encodingDelimiter}: </dt><dd className="inline" dir="ltr">{pv.options.encoding} / {pv.options.delimiter === "\t" ? m.upload.info.tab : pv.options.delimiter}</dd></div>
             )}
           </dl>
 
           <div className="rounded border border-slate-200 bg-slate-50 p-3 text-sm">
             <p className="font-medium">{m.upload.processing}</p>
-            <ul className="mt-1 list-disc pl-5 text-slate-700">
-              <li>Deterministic parser</li>
-              <li>{pv.processing.ocr_used ? "OCR was used" : m.upload.ocrNotUsed}</li>
-              <li>{pv.processing.llm_used ? "AI extraction was used" : m.upload.llmNotUsed}</li>
+            <ul className="mt-1 list-disc ps-5 text-slate-700">
+              <li>{m.upload.deterministicParser}</li>
+              <li>{pv.processing.ocr_used ? m.upload.ocrUsed : m.upload.ocrNotUsed}</li>
+              <li>{pv.processing.llm_used ? m.upload.llmUsed : m.upload.llmNotUsed}</li>
               <li>{pv.processing.malware_scan === "clean" ? m.upload.scanClean : m.upload.scanNone}</li>
             </ul>
           </div>
@@ -283,7 +266,7 @@ export default function UploadPage() {
 
           {pv.file_errors.length > 0 && (
             <Alert
-              title={job.status === "failed" ? m.upload.failed : "File warnings"}
+              title={job.status === "failed" ? m.upload.failed : m.upload.fileWarnings}
               message={pv.file_errors.map((e) => e.message).join(" ")}
             />
           )}
@@ -294,8 +277,8 @@ export default function UploadPage() {
             <div role="status" className="rounded border border-green-200 bg-green-50 p-4">
               <p className="font-medium text-green-900">{m.upload.done}</p>
               <dl className="mt-2 grid gap-1 text-sm sm:grid-cols-2">
-                {SUMMARY_LABELS.map(([k, label]) => (
-                  <div key={k}><dt className="inline text-slate-600">{label}: </dt><dd className="inline font-medium tabular-nums">{job.summary[k] ?? 0}</dd></div>
+                {Object.entries(m.upload.summaryLabels).map(([k, label]) => (
+                  <div key={k}><dt className="inline text-slate-600">{label}: </dt><dd className="inline font-medium tabular-nums">{num(job.summary[k] ?? 0)}</dd></div>
                 ))}
               </dl>
               <Link href="/catalog" className="mt-3 inline-block rounded bg-blue-700 px-3 py-1.5 text-sm text-white">
@@ -310,7 +293,7 @@ export default function UploadPage() {
               <p className="text-sm text-slate-600">{m.upload.mappingHelp}</p>
               {Object.keys(pv.ambiguous).length > 0 && (
                 <p className="mt-1 text-sm text-amber-800">
-                  Ambiguous columns need your choice:{" "}
+                  {m.upload.ambiguousIntro}{" "}
                   {Object.entries(pv.ambiguous).map(([f, cols]) => `${f} (${cols.join(" / ")})`).join("; ")}
                 </p>
               )}
@@ -318,7 +301,7 @@ export default function UploadPage() {
                 {pv.fields.map((f) => (
                   <label key={f.key} className="text-sm">
                     <span className="block text-slate-700">
-                      {f.label}
+                      {m.upload.fields[f.key] ?? f.label}
                       {f.required && <span className="text-red-700"> *</span>}
                     </span>
                     <select
@@ -329,7 +312,7 @@ export default function UploadPage() {
                     >
                       <option value="">{m.upload.notMapped}</option>
                       {pv.columns.map((c) => (
-                        <option key={c} value={c}>{c}</option>
+                        <option key={c} value={c} dir="auto">{c}</option>
                       ))}
                     </select>
                   </label>
@@ -353,10 +336,10 @@ export default function UploadPage() {
               <div>
                 <h3 className="font-semibold">{m.upload.summary}</h3>
                 <dl className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
-                  {COUNT_LABELS.map(([k, label]) => (
+                  {Object.entries(m.upload.counts).map(([k, label]) => (
                     <div key={k} className="rounded border border-slate-200 p-2">
                       <dt className="text-xs text-slate-600">{label}</dt>
-                      <dd className="text-xl font-semibold tabular-nums">{pv.counts[k] ?? 0}</dd>
+                      <dd className="text-xl font-semibold tabular-nums">{num(pv.counts[k] ?? 0)}</dd>
                     </div>
                   ))}
                 </dl>
@@ -365,39 +348,45 @@ export default function UploadPage() {
               <div>
                 <h3 className="font-semibold">{m.upload.rows}</h3>
                 {pv.rows_truncated && <p className="text-sm text-slate-600">{m.upload.rowsTruncated}</p>}
+                <p className="mt-1 text-xs text-slate-600">{m.currencyNote}</p>
                 <div className="mt-2 overflow-x-auto rounded border border-slate-200">
-                  <table className="w-full min-w-[56rem] text-left text-sm">
+                  <table className="w-full min-w-[56rem] text-start text-sm">
                     <thead className="bg-slate-50 text-slate-600">
                       <tr>
-                        {["Row", "Result", "Product", "Code", "Manufacturer", "Supplier", "Price", "Notes"].map((h) => (
-                          <th key={h} scope="col" className="px-3 py-2">{h}</th>
+                        {m.upload.columns.map((h) => (
+                          <th key={h} scope="col" className="px-3 py-2 text-start">{h}</th>
                         ))}
                       </tr>
                     </thead>
                     <tbody>
                       {pv.rows.map((r) => {
-                        const [label, tone] = ACTION_LABEL[r.action];
+                        const label = m.upload.actions[r.action] ?? r.action;
                         return (
                           <tr key={`${r.sheet}-${r.row}`} className="border-t border-slate-100 align-top">
-                            <td className="px-3 py-2 tabular-nums">{r.row}</td>
-                            <td className="px-3 py-2"><Badge tone={tone}>{label}</Badge></td>
-                            <td className="px-3 py-2">{r.values.name ?? "—"}</td>
-                            <td className="px-3 py-2">{r.values.product_code ?? "—"}</td>
-                            <td className="px-3 py-2">{r.values.manufacturer ?? "—"}</td>
-                            <td className="px-3 py-2">{r.values.supplier_name ?? "—"}</td>
+                            <td className="px-3 py-2 tabular-nums">{num(r.row)}</td>
+                            <td className="px-3 py-2">
+                              <Badge tone={STATUS_TONE[r.status] ?? "slate"}>{m.upload.rowStatus[r.status] ?? r.status}</Badge>
+                              <div className="mt-1 text-xs text-slate-600">{label}</div>
+                            </td>
+                            <td className="px-3 py-2" dir="auto">{r.values.name ?? "—"}</td>
+                            <td className="px-3 py-2" dir="auto">{r.values.product_code ?? "—"}</td>
+                            <td className="px-3 py-2" dir="auto">{r.values.manufacturer ?? "—"}</td>
+                            <td className="px-3 py-2" dir="auto">{r.values.supplier_name ?? "—"}</td>
                             <td className="px-3 py-2 tabular-nums">
-                              {r.values.unit_price ? `${r.values.unit_price} ${r.values.currency ?? ""}` : "—"}
+                              {r.values.unit_price
+                                ? `${formatAmount(r.values.unit_price, locale, numberFormat)} ${currencyLabel(r.values.currency, m)}`
+                                : "—"}
                             </td>
                             <td className="space-y-1 px-3 py-2">
                               {r.flags.map((f) => (
-                                <div key={f}><Badge tone="amber">{humanize(f)}</Badge></div>
+                                <div key={f}><Badge tone="amber">{m.upload.flags[f] ?? humanize(f)}</Badge></div>
                               ))}
                               {r.candidates.length > 0 && (
-                                <div className="text-xs text-slate-600">Similar to: {r.candidates.join(", ")}</div>
+                                <div className="text-xs text-slate-600" dir="auto">{m.upload.similarTo} {r.candidates.join("، ")}</div>
                               )}
                               {r.issues.map((i, n) => (
                                 <div key={n} className={`text-xs ${i.severity === "error" ? "text-red-800" : "text-amber-800"}`}>
-                                  {i.message}
+                                  {m.upload.issues[i.code] ?? i.message}
                                 </div>
                               ))}
                             </td>
@@ -417,7 +406,7 @@ export default function UploadPage() {
               {pv.requires_acknowledgement && (
                 <label className="flex items-start gap-2 text-sm">
                   <input type="checkbox" checked={acknowledged} onChange={(e) => setAcknowledged(e.target.checked)} className="mt-1" />
-                  <span>{m.upload.acknowledge} ({pv.counts.rows_rejected})</span>
+                  <span>{m.upload.acknowledge} ({num(pv.counts.rows_rejected)})</span>
                 </label>
               )}
               <div className="flex flex-wrap gap-2">
@@ -433,7 +422,7 @@ export default function UploadPage() {
                   {m.upload.cancel}
                 </button>
               </div>
-              {mappingChanged && <p className="text-sm text-amber-800">Apply the mapping change to refresh the preview before confirming.</p>}
+              {mappingChanged && <p className="text-sm text-amber-800">{m.upload.applyFirst}</p>}
             </div>
           )}
           {job.status !== "preview" && (
@@ -454,8 +443,8 @@ export default function UploadPage() {
               <li key={r.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
                 <span>
                   <span className="font-medium">{r.filename}</span>{" "}
-                  <Badge tone={r.status === "confirmed" ? "green" : r.status === "failed" ? "red" : "slate"}>{r.status}</Badge>
-                  <span className="ml-2 text-slate-500">{r.rows_total} rows · {new Date(r.created_at).toLocaleString()}</span>
+                  <Badge tone={r.status === "confirmed" ? "green" : r.status === "failed" ? "red" : "slate"}>{m.upload.status[r.status] ?? r.status}</Badge>
+                  <span className="ms-2 text-slate-500">{num(r.rows_total)} {m.upload.rowsUnit} · {formatDate(r.created_at, { format: org?.settings.date_format ?? "locale", locale, timeZone: org?.settings.time_zone ?? "UTC", withTime: true })}</span>
                 </span>
                 <button type="button" onClick={() => void open(r.id)} className="rounded border border-slate-300 px-2 py-1">
                   {m.upload.open}

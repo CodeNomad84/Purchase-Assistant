@@ -52,7 +52,7 @@ select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 [tool.ruff.lint.per-file-ignores]
 "src/procurement/legacy/normalize.py" = ["SIM905"]
 "src/procurement/seed/data.py" = ["E501"]
-"tests/**" = ["E501", "B017", "SIM117", "RUF012"]
+"tests/**" = ["E501", "B017", "SIM117", "RUF012", "RUF001"]  # RUF001: Persian test data
 
 [tool.mypy]
 python_version = "3.12"

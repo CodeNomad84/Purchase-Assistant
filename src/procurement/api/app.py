@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from procurement.api import catalog, health, imports, search, v1
+from procurement.api import catalog, health, imports, organization, search, v1
 from procurement.api.limits import BodySizeLimitMiddleware
 from procurement.core.config import Settings, get_settings
 from procurement.core.errors import AppError, ErrorCode
@@ -32,6 +32,9 @@ _STATUS = {
     ErrorCode.IMPORT_PREVIEW_STALE: 409,
     ErrorCode.IMPORT_CONFLICT: 409,
     ErrorCode.SEARCH_INVALID: 422,
+    ErrorCode.SETTINGS_CONFLICT: 409,
+    ErrorCode.INTERNAL_ERROR: 500,
+    ErrorCode.CAPABILITY_DISABLED: 403,
 }
 
 
@@ -66,7 +69,7 @@ def create_app(
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
-        allow_methods=["GET", "POST"],
+        allow_methods=["GET", "POST", "PUT"],
         allow_headers=["X-Dev-User", "Content-Type"],
     )
     app.include_router(health.router)
@@ -74,6 +77,7 @@ def create_app(
     app.include_router(imports.router)
     app.include_router(catalog.router)
     app.include_router(search.router)
+    app.include_router(organization.router)
 
     @app.exception_handler(AppError)
     async def _app_error(_: Request, exc: AppError) -> JSONResponse:

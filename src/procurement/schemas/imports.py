@@ -50,6 +50,7 @@ class PreviewRow(_Out):
     row: int
     sheet: str
     action: Literal["create", "match", "same_product", "duplicate_row", "rejected"]
+    status: Literal["accepted", "review", "rejected", "skipped"]
     values: dict[str, str | None]
     flags: list[str]
     candidates: list[str]

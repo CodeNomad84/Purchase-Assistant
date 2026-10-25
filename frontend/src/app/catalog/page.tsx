@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { apiGet, type ProductPage } from "@/lib/api";
-import { messages as m } from "@/lib/messages";
+import { useI18n, useMessagesRef } from "@/lib/i18n";
+import { currencyLabel, formatAmount, formatDate, localizeDigits } from "@/lib/format";
 import { useUser } from "@/lib/user";
 import { Alert, Badge, errorText } from "@/components/ui";
 
@@ -11,6 +12,15 @@ const PAGE_SIZE = 25;
 
 export default function CatalogPage() {
   const { current } = useUser();
+  const { t: m, locale, org } = useI18n();
+  const messagesRef = useMessagesRef();
+  const numberFormat = org?.settings.number_format ?? "locale";
+  const dateOptions = {
+    format: org?.settings.date_format ?? "locale",
+    locale,
+    timeZone: org?.settings.time_zone ?? "UTC",
+  } as const;
+  const num = (n: number | string) => localizeDigits(String(n), locale);
   const email = current?.email;
   const [query, setQuery] = useState("");
   const [debounced, setDebounced] = useState("");
@@ -50,12 +60,12 @@ export default function CatalogPage() {
     setError(null);
     apiGet<ProductPage>(`/api/v1/products?${params}`, email)
       .then((d) => !cancelled && setData(d))
-      .catch((e: unknown) => !cancelled && setError(errorText(e)))
+      .catch((e: unknown) => !cancelled && setError(errorText(e, messagesRef.current)))
       .finally(() => !cancelled && setLoading(false));
     return () => {
       cancelled = true;
     };
-  }, [email, debounced, category, needsReview, sort, page, reload]);
+  }, [email, debounced, category, needsReview, sort, page, reload, messagesRef]);
 
   const pages = data ? Math.max(1, Math.ceil(data.total / data.page_size)) : 1;
 
@@ -110,23 +120,23 @@ export default function CatalogPage() {
         </label>
       </form>
 
-      {error && <Alert title="Could not load products" message={error} onRetry={() => setReload((n) => n + 1)} />}
+      {error && <Alert title={m.catalog.couldNotLoad} message={error} onRetry={() => setReload((n) => n + 1)} />}
       {loading && !error && <p role="status">{m.catalog.loading}</p>}
 
       {data && !error && (
         <>
           <p className="text-sm text-slate-600" aria-live="polite">
-            {data.total} {m.catalog.results}
+            {num(data.total)} {m.catalog.results}
           </p>
           {data.items.length === 0 ? (
             <p className="rounded border border-slate-200 bg-white p-4 text-sm">{m.catalog.empty}</p>
           ) : (
             <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
-              <table className="w-full min-w-[56rem] text-left text-sm">
+              <table className="w-full min-w-[56rem] text-start text-sm">
                 <thead className="bg-slate-50 text-slate-600">
                   <tr>
-                    {["Product", "Code", "Manufacturer / model", "Category", "Unit", "Historical prices", "Source", "Updated"].map((h) => (
-                      <th key={h} scope="col" className="px-3 py-2">{h}</th>
+                    {m.catalog.columns.map((h) => (
+                      <th key={h} scope="col" className="px-3 py-2 text-start">{h}</th>
                     ))}
                   </tr>
                 </thead>
@@ -134,7 +144,7 @@ export default function CatalogPage() {
                   {data.items.map((p) => (
                     <tr key={p.id} className="border-t border-slate-100 align-top">
                       <td className="px-3 py-2">
-                        <Link href={`/catalog/${p.id}`} className="font-medium text-blue-800 underline">{p.name}</Link>
+                        <Link href={`/catalog/${p.id}`} className="font-medium text-blue-800 underline" dir="auto">{p.name}</Link>
                         {p.description && <p className="text-xs text-slate-500">{p.description}</p>}
                         <div className="mt-1 flex flex-wrap gap-1">
                           {p.is_demo && <Badge tone="amber">{m.catalog.demo}</Badge>}
@@ -154,26 +164,27 @@ export default function CatalogPage() {
                         ) : (
                           p.price_ranges.map((r) => (
                             <div key={r.currency}>
-                              {r.lowest === r.highest ? r.lowest : `${r.lowest}–${r.highest}`} {r.currency}
-                              <span className="text-xs text-slate-500"> ({r.quotes})</span>
+                              {r.lowest === r.highest ? formatAmount(r.lowest, locale, numberFormat) : `${formatAmount(r.lowest, locale, numberFormat)}–${formatAmount(r.highest, locale, numberFormat)}`}{" "}
+                              <span className="font-medium">{currencyLabel(r.currency, m)}</span>
+                              <span className="text-xs text-slate-500"> ({num(r.quotes)})</span>
                             </div>
                           ))
                         )}
-                        <div className="text-xs text-slate-500">{p.supplier_count} {m.catalog.suppliers}</div>
+                        <div className="text-xs text-slate-500">{num(p.supplier_count)} {m.catalog.suppliers}</div>
                       </td>
                       <td className="px-3 py-2">{p.source_name ?? <Missing />}</td>
-                      <td className="px-3 py-2 whitespace-nowrap">{new Date(p.updated_at).toLocaleDateString()}</td>
+                      <td className="px-3 py-2 whitespace-nowrap">{formatDate(p.updated_at, dateOptions)}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
           )}
-          <nav aria-label="Pagination" className="flex items-center gap-3 text-sm">
+          <nav aria-label={m.catalog.pagination} className="flex items-center gap-3 text-sm">
             <button type="button" disabled={page <= 1} onClick={() => setPage(page - 1)} className="rounded border border-slate-300 px-3 py-1.5 disabled:opacity-50">
               {m.catalog.prev}
             </button>
-            <span>Page {data.page} of {pages}</span>
+            <span>{m.catalog.page} {num(data.page)} {m.catalog.of} {num(pages)}</span>
             <button type="button" disabled={page >= pages} onClick={() => setPage(page + 1)} className="rounded border border-slate-300 px-3 py-1.5 disabled:opacity-50">
               {m.catalog.next}
             </button>
@@ -185,5 +196,6 @@ export default function CatalogPage() {
 }
 
 function Missing() {
+  const { t: m } = useI18n();
   return <span className="text-slate-400" title={m.catalog.unknown}>—</span>;
 }

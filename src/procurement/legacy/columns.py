@@ -4,6 +4,8 @@ import re
 from collections.abc import Sequence
 from typing import Final
 
+from procurement.core.text import ascii_digits, fold_persian_letters
+
 REQUIRED_FIELDS: Final = ("inquiry_ref", "description", "quantity")
 
 _ALIASES: Final[dict[str, frozenset[str]]] = {
@@ -53,7 +55,8 @@ _WS = re.compile(r"\s+")
 
 
 def normalize_header(header: str) -> str:
-    return _WS.sub(" ", _SEPARATORS.sub(" ", header)).strip().casefold()
+    folded = ascii_digits(fold_persian_letters(header))
+    return _WS.sub(" ", _SEPARATORS.sub(" ", folded)).strip().casefold()
 
 
 class HeaderMapping:

@@ -1,20 +1,28 @@
+import json
 import uuid
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import (
     CheckConstraint,
     ForeignKey,
     ForeignKeyConstraint,
     Index,
+    Integer,
     String,
     Text,
     UniqueConstraint,
     func,
+    text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from procurement.db.base import Base, created_at_col, enum_type, updated_at_col, uuid_pk
 from procurement.models.enums import OrganizationStatus
+from procurement.schemas.organization_settings import default_settings_document
+
+INTERNATIONAL_SETTINGS_SQL = "'" + json.dumps(default_settings_document()) + "'::jsonb"
 
 
 class Organization(Base):
@@ -26,6 +34,12 @@ class Organization(Base):
     status: Mapped[OrganizationStatus] = mapped_column(
         enum_type(OrganizationStatus, "organization_status"), default=OrganizationStatus.ACTIVE
     )
+    # Versioned settings document (schema: schemas/organization_settings.py). The default is the
+    # International profile; ``settings_version`` is the optimistic-concurrency counter.
+    settings: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, default=default_settings_document, server_default=text(INTERNATIONAL_SETTINGS_SQL)
+    )
+    settings_version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     created_at: Mapped[datetime] = created_at_col()
     updated_at: Mapped[datetime] = updated_at_col()
 

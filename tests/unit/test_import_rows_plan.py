@@ -215,17 +215,75 @@ def test_incomplete_new_products_are_flagged_for_review() -> None:
     assert complete.products[0].review_reasons == []
 
 
+def sup(name: str) -> ExistingSupplier:
+    return ExistingSupplier(uuid.uuid4(), name, normalize_name(name))
+
+
 def test_same_product_rows_in_file_share_one_product_and_identical_rows_are_skipped() -> None:
     rows = [
         norm(2, name="Bolt", code="B", mfr="M", sup="Acme", price="1", cur="EUR"),
         norm(3, name="Bolt", code="B", mfr="M", sup="Beta", price="2", cur="EUR"),
         norm(4, name="Bolt", code="B", mfr="M", sup="Acme", price="1", cur="EUR"),  # exact repeat
     ]
-    plan = plan_import(rows, CatalogSnapshot())
+    plan = plan_import(rows, CatalogSnapshot(suppliers=[sup("Acme"), sup("Beta")]))
     assert len(plan.products) == 1
     assert [r.action for r in plan.rows] == ["create", "same_product", "duplicate_row"]
+    assert [r.status for r in plan.rows] == [
+        "review",
+        "accepted",
+        "skipped",
+    ]  # 1st: incomplete product
     c = plan.counts()
-    assert c["quotes_to_create"] == 2 and c["suppliers_to_create"] == 2 and c["rows_duplicate"] == 1
+    assert (
+        c["quotes_to_create"] == 2 and c["suppliers_unresolved"] == 0 and c["rows_duplicate"] == 1
+    )
+
+
+def test_unknown_supplier_is_never_created_and_its_quote_is_blocked() -> None:
+    plan = plan_import(
+        [
+            norm(
+                2,
+                name="Bolt",
+                code="B",
+                mfr="M",
+                cat="C",
+                unit="pcs",
+                sup="Nobody Ltd",
+                price="1",
+                cur="USD",
+            )
+        ],
+        CatalogSnapshot(),
+    )
+    [row] = plan.rows
+    assert row.quote == "blocked" and row.link is None and row.status == "review"
+    assert any(i.code == "SUPPLIER_UNRESOLVED" for i in row.issues)
+    [supplier] = plan.suppliers
+    assert supplier.status == "unresolved" and supplier.existing_id is None
+    c = plan.counts()
+    assert (c["products_to_create"], c["quotes_to_create"], c["quotes_blocked"]) == (1, 0, 1)
+    assert c["suppliers_unresolved"] == 1 and c["rows_review"] == 1
+
+
+def test_duplicate_supplier_names_are_ambiguous_and_never_chosen() -> None:
+    twins = [sup("Acme"), sup("ACME")]  # same normalized name, two records
+    plan = plan_import(
+        [norm(2, name="Bolt", code="B", mfr="M", sup="Acme", price="1", cur="USD")],
+        CatalogSnapshot(suppliers=twins),
+    )
+    [supplier] = plan.suppliers
+    assert supplier.status == "ambiguous" and supplier.existing_id is None
+    assert plan.rows[0].quote == "blocked"
+    assert any(i.code == "SUPPLIER_AMBIGUOUS" for i in plan.rows[0].issues)
+
+
+def test_supplier_match_is_exact_normalized_and_case_insensitive() -> None:
+    plan = plan_import(
+        [norm(2, name="Bolt", code="B", mfr="M", sup="  acme   corp ", price="1", cur="USD")],
+        CatalogSnapshot(suppliers=[sup("Acme Corp")]),
+    )
+    assert plan.suppliers[0].status == "resolved" and plan.rows[0].quote == "new"
 
 
 def test_existing_quote_is_detected_as_duplicate_but_new_price_is_not() -> None:
@@ -238,20 +296,19 @@ def test_existing_quote_is_detected_as_duplicate_but_new_price_is_not() -> None:
     plan = plan_import([same, changed], snap)
     assert [r.quote for r in plan.rows] == ["duplicate", "new"]
     assert plan.rows[0].link == "exists"
-    assert plan.counts()["suppliers_to_create"] == 0
+    assert plan.counts()["suppliers_unresolved"] == 0
 
 
-def test_similar_supplier_is_warned_not_merged() -> None:
-    s = ExistingSupplier(
-        uuid.uuid4(), "Brandt Fasteners GmbH", normalize_name("Brandt Fasteners GmbH")
-    )
+def test_similar_supplier_is_reported_but_not_linked_or_merged() -> None:
+    s = sup("Brandt Fasteners GmbH")
     plan = plan_import(
         [norm(name="Bolt", sup="Brandt Fasteners GmbH.", price="1", cur="EUR")],
         CatalogSnapshot(suppliers=[s]),
     )
-    [sup] = plan.suppliers
-    assert sup.existing_id is None and sup.similar_to == ["Brandt Fasteners GmbH"]
-    assert any(i.code == "SIMILAR_SUPPLIER" for i in plan.rows[0].issues)
+    [supplier] = plan.suppliers
+    assert supplier.existing_id is None and supplier.similar_to == ["Brandt Fasteners GmbH"]
+    [issue] = [i for i in plan.rows[0].issues if i.code == "SUPPLIER_UNRESOLVED"]
+    assert "Brandt Fasteners GmbH" in issue.message and plan.rows[0].quote == "blocked"
 
 
 def test_rejected_rows_are_planned_as_rejected_and_fingerprint_is_stable() -> None:

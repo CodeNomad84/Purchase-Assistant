@@ -1,7 +1,8 @@
 import { ApiError } from "@/lib/api";
-import { messages as m } from "@/lib/messages";
+import { messages as en, type Messages } from "@/lib/messages";
+import { useI18n } from "@/lib/i18n";
 
-export function errorText(error: unknown): string {
+export function errorText(error: unknown, m: Messages = en): string {
   if (error instanceof ApiError) {
     if (error.code === "UNREACHABLE") return m.errors.unreachable;
     if (error.status === 403) return m.errors.forbidden;
@@ -15,13 +16,14 @@ export function Alert({
   title,
   message,
   onRetry,
-  retryLabel = m.dashboard.retry,
+  retryLabel,
 }: {
   title: string;
   message: string;
   onRetry?: () => void;
   retryLabel?: string;
 }) {
+  const { t } = useI18n();
   return (
     <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4">
       <p className="font-medium text-red-900">{title}</p>
@@ -32,7 +34,7 @@ export function Alert({
           onClick={onRetry}
           className="mt-3 rounded bg-red-700 px-3 py-1.5 text-sm text-white"
         >
-          {retryLabel}
+          {retryLabel ?? t.dashboard.retry}
         </button>
       )}
     </div>

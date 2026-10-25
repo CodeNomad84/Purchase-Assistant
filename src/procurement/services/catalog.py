@@ -7,6 +7,7 @@ from sqlalchemy import ColumnElement, and_, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from procurement.core.errors import AppError, ErrorCode
+from procurement.core.text import fold_persian_letters
 from procurement.models import (
     HistoricalQuote,
     Product,
@@ -51,7 +52,7 @@ class CatalogService:
 
     def filters(self, q: str | None, category: str | None, needs_review: bool | None) -> list[Any]:
         conditions: list[Any] = [Product.organization_id == self._org]
-        for token in (q or "").split()[:MAX_QUERY_TOKENS]:
+        for token in fold_persian_letters(q or "", joiners=False).split()[:MAX_QUERY_TOKENS]:
             pattern = f"%{_escape_like(token)}%"
             conditions.append(
                 or_(

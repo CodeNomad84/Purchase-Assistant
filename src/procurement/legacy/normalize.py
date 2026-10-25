@@ -10,7 +10,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Final
 
-from procurement.core.text import collapse_whitespace
+from procurement.core.text import ascii_digits, collapse_whitespace, fold_persian_letters
 
 
 class NormalizationError(ValueError):
@@ -41,6 +41,26 @@ ISO_4217: Final = frozenset(
     "TND TOP TRY TTD TWD TZS UAH UGX USD UYU UZS VES VND VUV WST XAF XCD XOF XPF YER ZAR ZMW "
     "ZWL ".split()
 )
+# "IRT" is not ISO 4217. It is accepted only as an explicit label for the TOMAN denomination of
+# IRR (1 Toman = 10 Rial) and only where the caller opts in (allow_toman=True); callers convert
+# the amount to IRR immediately, so "IRT" is never a persisted currency.
+TOMAN_LABEL: Final = "IRT"
+TOMAN_TO_RIAL: Final = Decimal(10)
+# word -> label. None = the word names several currencies (rial/riyal: IRR, OMR, QAR, YER, SAR...).
+_CURRENCY_WORDS: Final[dict[str, str | None]] = {
+    "ریال": "IRR",  # Persian script: unambiguously the Iranian rial
+    "rial": None,
+    "rials": None,
+    "riyal": None,
+    "riyals": None,
+    "تومان": TOMAN_LABEL,
+    "toman": TOMAN_LABEL,
+    "tomans": TOMAN_LABEL,
+    "irt": TOMAN_LABEL,
+}
+_WORD_ALTERNATION = "|".join(sorted(_CURRENCY_WORDS, key=len, reverse=True))
+_TRAILING_WORD = re.compile(rf"^(?P<num>.*?)\s*(?P<word>{_WORD_ALTERNATION})$", re.IGNORECASE)
+_LEADING_WORD = re.compile(rf"^(?P<word>{_WORD_ALTERNATION})\s*(?P<num>.*)$", re.IGNORECASE)
 _UNAMBIGUOUS_SYMBOLS: Final = {"€": "EUR", "£": "GBP"}
 _AMBIGUOUS_SYMBOLS: Final = ("$", "¥", "kr", "₹", "₩")  # shared by several currencies
 
@@ -78,7 +98,7 @@ def _check_grouped(integer_part: str, sep: str) -> None:
 
 def parse_decimal(raw: str, *, locale: DecimalLocale = DecimalLocale.AUTO) -> Decimal:
     """Parse a plain numeric string (optional sign or accounting parentheses)."""
-    text = _SPACES.sub("", raw)
+    text = _SPACES.sub("", ascii_digits(raw))
     negative = False
     if text.startswith("(") and text.endswith(")"):
         negative, text = True, text[1:-1]
@@ -146,31 +166,54 @@ def parse_quantity(raw: str, *, locale: DecimalLocale = DecimalLocale.AUTO) -> D
     return value
 
 
-def parse_currency(raw: str) -> str:
-    text = raw.strip()
+def _word_label(word: str, *, allow_toman: bool) -> str:
+    label = _CURRENCY_WORDS[word.casefold()]
+    if label is None:
+        raise NormalizationError(
+            "AMBIGUOUS_CURRENCY",
+            f"'{word}' names several currencies (IRR, OMR, QAR, YER, ...); use the ISO code",
+        )
+    if label == TOMAN_LABEL and not allow_toman:
+        raise NormalizationError(
+            "UNSUPPORTED_DENOMINATION", "Toman amounts are not supported in this context"
+        )
+    return label
+
+
+def parse_currency(raw: str, *, allow_toman: bool = False) -> str:
+    """ISO 4217 code, or - only with ``allow_toman`` - the label ``IRT`` (Toman denomination)."""
+    text = fold_persian_letters(raw).strip()
     if text in _UNAMBIGUOUS_SYMBOLS:
         return _UNAMBIGUOUS_SYMBOLS[text]
+    if text.casefold() in _CURRENCY_WORDS:
+        return _word_label(text, allow_toman=allow_toman)
     if text in _AMBIGUOUS_SYMBOLS:
         raise NormalizationError(
             "AMBIGUOUS_CURRENCY", f"symbol '{text}' is shared by several currencies; use ISO code"
         )
     code = text.upper()
+    if code == TOMAN_LABEL:
+        return _word_label(code.lower(), allow_toman=allow_toman)
     if code not in ISO_4217:
         raise NormalizationError("INVALID_CURRENCY", "not a recognised ISO 4217 currency code")
     return code
 
 
 def parse_price(
-    raw: str, *, locale: DecimalLocale = DecimalLocale.AUTO
+    raw: str, *, locale: DecimalLocale = DecimalLocale.AUTO, allow_toman: bool = False
 ) -> tuple[Decimal, str | None]:
     """Parse a price, returning (amount, currency embedded in the text, if any)."""
-    text = raw.strip()
+    text = fold_persian_letters(raw).strip()
     currency: str | None = None
+    word_match = _TRAILING_WORD.match(text) or _LEADING_WORD.match(text)
+    if word_match and word_match.group("num").strip():
+        currency = _word_label(word_match.group("word"), allow_toman=allow_toman)
+        text = word_match.group("num")
     for symbol, code in _UNAMBIGUOUS_SYMBOLS.items():
-        if symbol in text:
+        if currency is None and symbol in text:
             currency, text = code, text.replace(symbol, "")
             break
-    else:
+    if currency is None:
         for symbol in _AMBIGUOUS_SYMBOLS:
             if symbol in text:
                 raise NormalizationError(
@@ -179,7 +222,8 @@ def parse_price(
                 )
         match = _LEADING_CODE.match(text) or _TRAILING_CODE.match(text)
         if match and match.group("num").strip() and not match.group("num").strip().isalpha():
-            currency, text = parse_currency(match.group("code")), match.group("num")
+            currency = parse_currency(match.group("code"), allow_toman=allow_toman)
+            text = match.group("num")
     amount = parse_decimal(text.strip(), locale=locale)
     if amount < 0:
         raise NormalizationError("NEGATIVE_AMOUNT", "price must not be negative")
@@ -187,8 +231,19 @@ def parse_price(
     return amount, currency
 
 
+MIN_GREGORIAN_YEAR: Final = 1900  # below this a 4-digit year is most likely a Jalali (Persian) date
+
+
 def parse_date(raw: str, *, cell_type: str | None = None, order: DateOrder | None = None) -> date:
-    text = raw.strip()
+    text = ascii_digits(raw).strip()
+    if (match := re.match(r"^(\d{4})[/.-]\d{1,2}[/.-]\d{1,2}$", text)) and int(
+        match.group(1)
+    ) < MIN_GREGORIAN_YEAR:
+        raise NormalizationError(
+            "UNSUPPORTED_CALENDAR",
+            "year looks like a Jalali (Persian) date; Jalali dates are not converted - "
+            "supply a Gregorian date",
+        )
     if cell_type == "datetime":  # native spreadsheet date: unambiguous ISO text from the parser
         try:
             return datetime.fromisoformat(text).date()

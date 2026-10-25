@@ -4,13 +4,17 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { apiGet, type ProductDetail } from "@/lib/api";
-import { messages as m } from "@/lib/messages";
+import { useI18n, useMessagesRef } from "@/lib/i18n";
+import { currencyLabel, formatAmount } from "@/lib/format";
 import { useUser } from "@/lib/user";
 import { Alert, Badge, errorText, humanize, trimZeros } from "@/components/ui";
 
 export default function ProductDetailPage() {
   const { id } = useParams<{ id: string }>();
   const { current } = useUser();
+  const { t: m, locale, org } = useI18n();
+  const messagesRef = useMessagesRef();
+  const numberFormat = org?.settings.number_format ?? "locale";
   const email = current?.email;
   const [data, setData] = useState<ProductDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -21,11 +25,11 @@ export default function ProductDetailPage() {
     setError(null);
     apiGet<ProductDetail>(`/api/v1/products/${id}`, email)
       .then((d) => !cancelled && setData(d))
-      .catch((e: unknown) => !cancelled && setError(errorText(e)));
+      .catch((e: unknown) => !cancelled && setError(errorText(e, messagesRef.current)));
     return () => {
       cancelled = true;
     };
-  }, [email, id]);
+  }, [email, id, messagesRef]);
 
   if (error) {
     return (
@@ -74,7 +78,7 @@ export default function ProductDetailPage() {
       {data.review_reasons.length > 0 && (
         <section aria-labelledby="why" className="rounded-lg border border-amber-200 bg-amber-50 p-4">
           <h2 id="why" className="font-semibold text-amber-900">{m.catalog.reviewReasons}</h2>
-          <ul className="mt-2 list-disc pl-5 text-sm text-amber-900">
+          <ul className="mt-2 list-disc ps-5 text-sm text-amber-900">
             {data.review_reasons.map((r) => (
               <li key={r.code}>
                 {humanize(r.code)}
@@ -95,7 +99,7 @@ export default function ProductDetailPage() {
           <p className="mt-2 text-sm">{m.catalog.noPrices}</p>
         ) : (
           <div className="mt-2 overflow-x-auto rounded-lg border border-slate-200 bg-white">
-            <table className="w-full min-w-[44rem] text-left text-sm">
+            <table className="w-full min-w-[44rem] text-start text-sm">
               <thead className="bg-slate-50 text-slate-600">
                 <tr>
                   {["Supplier", "Unit price", "Quantity", "MOQ", "Lead time", "Quoted", "Source"].map((h) => (
@@ -110,7 +114,7 @@ export default function ProductDetailPage() {
                       {q.supplier_name}
                       <div><Badge tone={q.supplier_status === "approved" ? "green" : "slate"}>{humanize(q.supplier_status)}</Badge></div>
                     </td>
-                    <td className="px-3 py-2 tabular-nums">{q.unit_price} {q.currency}</td>
+                    <td className="px-3 py-2 tabular-nums">{formatAmount(q.unit_price, locale, numberFormat)} {currencyLabel(q.currency, m)}</td>
                     <td className="px-3 py-2 tabular-nums">{trimZeros(q.quantity) ?? "—"}</td>
                     <td className="px-3 py-2 tabular-nums">{trimZeros(q.moq) ?? "—"}</td>
                     <td className="px-3 py-2">{q.lead_time_days !== null ? `${q.lead_time_days} d` : "—"}</td>

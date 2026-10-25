@@ -64,12 +64,50 @@ Rules: one row = one product, optionally with a supplier quotation (supplier + p
 Nothing is guessed: a missing product name, a price without a currency or supplier, ambiguous
 numbers/dates/currency symbols reject the row. Existing products are never overwritten - a safe
 match (same manufacturer + code, or same name with no codes) adds only an alias, supplier link or
-quotation; an uncertain match creates a new product flagged *needs review*. Suppliers created by an
-import are `pending_review`, never approved. Re-uploading the same file is detected by hash.
+quotation; an uncertain match creates a new product flagged *needs review*. **Imports never create or merge suppliers**: a supplier name links only if it exactly matches
+(normalized) one existing supplier of your organization. Otherwise the row is flagged *needs review*, the
+quote is not imported (the product still is, if valid) and the preview says so. Re-uploading the same file is detected by hash.
 
 Not performed in this demo (and the UI says so): OCR (scanned PDFs are reported as unreadable),
 LLM extraction, malware scanning (hook exists; default reports "not configured").
 RFQ / purchase-request import into inquiries remains the existing `legacy` CLI for now.
+
+### International defaults, currencies and demo files
+The UI defaults to **English / LTR**; Persian/RTL remains available from the header language switch
+(upload, catalog and detail pages only; other pages are English).
+- Demo files (all fictional; regenerate with `.venv/bin/python -m tests.fixtures.intl_demo demo_data`
+  or `...persian_demo`): `demo_data/intl_demo_catalog.csv|xlsx` (USD/EUR/GBP, duplicates, rejected rows,
+  an unknown supplier, a Toman row) and `demo_data/fa_demo_catalog.csv|xlsx` (Persian headers).
+  Suppliers named in the files must already exist (the seeded demo suppliers do), except the
+  deliberately unknown "Meridian Components LLC".
+- **Currency rules:** every price needs an explicit currency in the file; an organization default is
+  never assumed. Nothing is converted between currencies. Amounts explicitly labelled **Toman**
+  (`Toman`, `تومان`, `IRT`) are stored as **IRR x 10** (exact); the original text stays in the stored
+  raw row and the preview shows a `TOMAN_CONVERTED` note. `Rial`/`riyal` in Latin script is rejected
+  as ambiguous (IRR, OMR, QAR, YER...); use `IRR` or `ریال`. `IRT` is never stored.
+- Rejected rather than guessed: ambiguous numbers (`1,250`), Jalali dates, `$`/`¥` symbols, prices
+  without currency or supplier. Scanned-PDF OCR is **not** implemented.
+
+## Organization settings (Phase A2)
+`GET/PUT /api/v1/organization/settings` (+ `GET .../settings/presets`); UI at `/settings`.
+After pulling this change run `make migrate` (revision 0004) and `make seed` (grants the new
+`organization.configure` permission to the demo Category Manager).
+- One strict, versioned document per organization (`organizations.settings`, `settings_version`):
+  `operating_profile` (international | iran | custom), `language` (en | fa), `region` (ISO 3166 alpha-2
+  shape), `time_zone` (IANA), `default_currency` (ISO 4217), `date_format`, `number_format`,
+  `business_capabilities` (`sales_enabled`, `procurement_enabled`; at least one).
+- Defaults - **International**: en, US, UTC, USD, locale/locale, both capabilities.
+  **Iran**: fa, IR, Asia/Tehran, IRR, persian/persian, both capabilities. **Custom**: International values.
+  Profiles are starting points: they never restrict the organization and never rewrite a stored currency.
+- `default_currency` is a display/prefill hint only: it is never assumed to be the currency of an imported
+  price or quotation, never converts anything, and existing quotes are untouched.
+- Direction is derived from the language (not stored). Reading needs membership; updating needs
+  `organization.configure`, an `expected_version` (409 `SETTINGS_CONFLICT` if stale) and is audited
+  (`organization.settings.updated`, field-level diff).
+- Effective UI language = personal choice (header switch, saved per browser) > organization language >
+  English. "Organization default" in the header clears the personal choice.
+- Capabilities: future Sales/Procurement modules use the `require_capability(Capability.X)` FastAPI
+  dependency (backend) or `useCapabilities()` (frontend). No existing route is gated by them.
 
 ## Supplier discovery & search cache (Milestone 3)
 `POST /api/v1/searches` searches the internal catalog and historical quotations, then (unless
@@ -107,3 +145,8 @@ to private/internal addresses are dropped.
 - Authorization (role -> permission, organization from membership) is real and server-side.
 - Secrets come from `.env` only; use a secret manager in deployment.
 - No real supplier communication, purchase orders or payments exist in this demo.
+
+## Future requirements (planning only)
+Supplier qualification, department policies, optional AI assistants and the multi-tenant SaaS
+decision are recorded in [docs/architecture/future-requirements.md](docs/architecture/future-requirements.md).
+None of it is implemented; each item needs explicit milestone approval.

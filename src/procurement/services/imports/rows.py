@@ -14,6 +14,8 @@ from pydantic import BaseModel, ConfigDict
 from procurement.core.text import collapse_whitespace, normalize_name
 from procurement.legacy.models import Issue, RawRecord
 from procurement.legacy.normalize import (
+    TOMAN_LABEL,
+    TOMAN_TO_RIAL,
     NormalizationError,
     normalize_unit,
     parse_currency,
@@ -99,19 +101,35 @@ def normalize_row(
     embedded_currency: str | None = None
     if (raw_price := get("unit_price")) is not None:
         try:
-            price, embedded_currency = parse_price(raw_price)
+            price, embedded_currency = parse_price(raw_price, allow_toman=True)
         except NormalizationError as exc:
             _err(issues, exc.code, exc.message, "unit_price")
 
     currency: str | None = None
     if (raw_currency := get("currency")) is not None:
         try:
-            currency = parse_currency(raw_currency)
+            currency = parse_currency(raw_currency, allow_toman=True)
         except NormalizationError as exc:
             _err(issues, exc.code, exc.message, "currency")
     if embedded_currency and currency and embedded_currency != currency:
         _err(issues, "CURRENCY_CONFLICT", "price text and currency column disagree", "currency")
     currency = currency or embedded_currency
+    if currency == TOMAN_LABEL:
+        # Explicitly labelled Toman: exact 10:1 denomination of IRR. The original text and label
+        # stay in raw_fields; nothing about the amount is guessed.
+        currency = "IRR"
+        if price is not None:
+            original = price
+            price = price * TOMAN_TO_RIAL
+            issues.append(
+                Issue(
+                    code="TOMAN_CONVERTED",
+                    severity="warning",
+                    field="unit_price",
+                    message=f"labelled Toman: {original:f} Toman stored as {price:f} IRR "
+                    "(1 Toman = 10 Rial)",
+                )
+            )
 
     quantity = _number(get("quantity"), "quantity", issues)
     moq = _number(get("moq"), "moq", issues)

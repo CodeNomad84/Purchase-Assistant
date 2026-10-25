@@ -6,6 +6,9 @@ Identity policy (never merge on a guess):
                                        code and no manufacturer; any other code match is uncertain.
 * neither code nor manufacturer     -> SAFE only against an existing product with the same
                                        normalized name, no code and no manufacturer.
+Suppliers are NEVER created or merged from spreadsheet text: a supplier name resolves only when it
+exactly matches (normalized) exactly one existing supplier of the organization. Otherwise the row
+is flagged for review and its quote is not imported; the product is still imported if valid.
 Uncertain candidates are never merged: a NEW product is planned, flagged POSSIBLE_DUPLICATE.
 A SAFE match changes nothing on the existing product except adding an alias, supplier link
 or quote; differing field values are reported, and the existing values are kept.
@@ -91,10 +94,12 @@ class SupplierPlan(_Frozen):
     key: str
     name: str
     existing_id: uuid.UUID | None
+    status: Literal["resolved", "unresolved", "ambiguous"]
     similar_to: list[str]
 
 
 RowAction = Literal["create", "match", "same_product", "duplicate_row", "rejected"]
+RowStatus = Literal["accepted", "review", "rejected", "skipped"]
 
 
 class RowPlan(_Frozen):
@@ -104,7 +109,8 @@ class RowPlan(_Frozen):
     product_ref: int | None
     supplier_key: str | None
     link: Literal["new", "exists"] | None
-    quote: Literal["new", "duplicate"] | None
+    quote: Literal["new", "duplicate", "blocked"] | None  # blocked = supplier not resolved
+    status: RowStatus
     issues: list[Issue]
 
 
@@ -126,7 +132,10 @@ class ImportPlan(_Frozen):
             ),
             "products_matched_existing": sum(p.action == "match" for p in self.products),
             "aliases_to_add": sum(p.new_alias is not None for p in self.products),
-            "suppliers_to_create": sum(s.existing_id is None for s in self.suppliers),
+            "rows_accepted": sum(r.status == "accepted" for r in self.rows),
+            "rows_review": sum(r.status == "review" for r in self.rows),
+            "suppliers_unresolved": sum(s.status != "resolved" for s in self.suppliers),
+            "quotes_blocked": sum(r.quote == "blocked" for r in self.rows),
             "supplier_links_to_create": sum(r.link == "new" for r in self.rows),
             "quotes_to_create": sum(r.quote == "new" for r in self.rows),
             "quotes_duplicate": sum(r.quote == "duplicate" for r in self.rows),
@@ -181,7 +190,9 @@ def plan_import(results: list[RowResult], catalog: CatalogSnapshot) -> ImportPla
     product_rows: dict[int, NormalizedRow] = {}
     existing_by_id = {p.id: p for p in catalog.products}
     suppliers: dict[str, SupplierPlan] = {}
-    known_suppliers = {s.name_norm: s for s in catalog.suppliers}
+    known_suppliers: dict[str, list[ExistingSupplier]] = {}
+    for existing_supplier in catalog.suppliers:
+        known_suppliers.setdefault(existing_supplier.name_norm, []).append(existing_supplier)
     seen_row_keys: set[tuple[object, ...]] = set()
     plans: list[RowPlan] = []
 
@@ -197,6 +208,7 @@ def plan_import(results: list[RowResult], catalog: CatalogSnapshot) -> ImportPla
                     supplier_key=None,
                     link=None,
                     quote=None,
+                    status="rejected",
                     issues=result.issues,
                 )
             )
@@ -244,37 +256,54 @@ def plan_import(results: list[RowResult], catalog: CatalogSnapshot) -> ImportPla
 
         supplier_key: str | None = None
         link: Literal["new", "exists"] | None = None
-        quote: Literal["new", "duplicate"] | None = None
+        quote: Literal["new", "duplicate", "blocked"] | None = None
         if norm.supplier_name:
             supplier_key = normalize_name(norm.supplier_name)
             if supplier_key not in suppliers:
-                exact = known_suppliers.get(supplier_key)
-                similar = [] if exact else _similar_names(supplier_key, catalog, suppliers)
+                matches = known_suppliers.get(supplier_key, [])
+                exact = matches[0] if len(matches) == 1 else None
                 suppliers[supplier_key] = SupplierPlan(
                     key=supplier_key,
                     name=exact.name if exact else norm.supplier_name,
                     existing_id=exact.id if exact else None,
-                    similar_to=similar,
+                    status="resolved"
+                    if exact
+                    else ("ambiguous" if len(matches) > 1 else "unresolved"),
+                    similar_to=[] if matches else _similar_names(supplier_key, catalog),
                 )
             sp = suppliers[supplier_key]
-            if sp.similar_to:
+            if sp.status != "resolved":
+                similar = (
+                    f" Similar existing suppliers: {', '.join(sp.similar_to)}."
+                    if sp.similar_to
+                    else ""
+                )
                 issues.append(
                     Issue(
-                        code="SIMILAR_SUPPLIER",
+                        code="SUPPLIER_AMBIGUOUS"
+                        if sp.status == "ambiguous"
+                        else "SUPPLIER_UNRESOLVED",
                         severity="warning",
                         field="supplier_name",
-                        message=f"similar to {', '.join(sp.similar_to)}; not merged - "
-                        "a new supplier (pending review) will be created",
+                        message=(
+                            f"'{norm.supplier_name}' matches several suppliers"
+                            if sp.status == "ambiguous"
+                            else f"'{norm.supplier_name}' is not an existing supplier"
+                        )
+                        + "; no supplier was created or linked and no quote will be imported "
+                        f"for this row.{similar}",
                     )
                 )
-            link = (
-                "exists"
-                if plan.existing_id is not None
-                and sp.existing_id is not None
-                and (plan.existing_id, sp.existing_id) in catalog.links
-                else "new"
-            )
-            if norm.has_quote:
+                quote = "blocked" if norm.has_quote else None
+            else:
+                link = (
+                    "exists"
+                    if plan.existing_id is not None
+                    and sp.existing_id is not None
+                    and (plan.existing_id, sp.existing_id) in catalog.links
+                    else "new"
+                )
+            if norm.has_quote and sp.status == "resolved":
                 assert norm.unit_price is not None and norm.currency is not None
                 exists = (
                     plan.existing_id is not None
@@ -330,6 +359,18 @@ def plan_import(results: list[RowResult], catalog: CatalogSnapshot) -> ImportPla
                         message=f"same product as row {plan.first_row}; nothing new to import",
                     )
                 )
+        needs_review = quote == "blocked" or (
+            supplier_key is not None and suppliers[supplier_key].status != "resolved"
+        )
+        if is_first_product_row and plan.action == "create" and plan.review_reasons:
+            needs_review = True
+        row_status: RowStatus = (
+            "skipped"
+            if action_label == "duplicate_row"
+            else "review"
+            if needs_review
+            else "accepted"
+        )
         plans.append(
             RowPlan(
                 row=result.row,
@@ -339,6 +380,7 @@ def plan_import(results: list[RowResult], catalog: CatalogSnapshot) -> ImportPla
                 supplier_key=supplier_key,
                 link=link,
                 quote=quote,
+                status=row_status,
                 issues=issues,
             )
         )
@@ -358,16 +400,12 @@ def _differs(label: str, where: str) -> Issue:
     )
 
 
-def _similar_names(
-    key: str, catalog: CatalogSnapshot, planned: dict[str, SupplierPlan]
-) -> list[str]:
-    pool = [(s.name_norm, s.name) for s in catalog.suppliers]
-    pool += [(k, s.name) for k, s in planned.items() if s.existing_id is None]
+def _similar_names(key: str, catalog: CatalogSnapshot) -> list[str]:
     return sorted(
         {
-            display
-            for norm, display in pool
-            if norm != key
-            and difflib.SequenceMatcher(None, key, norm).ratio() >= SUPPLIER_SIMILARITY
+            sup.name
+            for sup in catalog.suppliers
+            if sup.name_norm != key
+            and difflib.SequenceMatcher(None, key, sup.name_norm).ratio() >= SUPPLIER_SIMILARITY
         }
     )[:MAX_CANDIDATES]

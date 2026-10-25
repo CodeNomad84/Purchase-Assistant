@@ -139,3 +139,81 @@ def test_offline_sql_generation_works() -> None:
     with ThreadPoolExecutor(max_workers=1) as pool, redirect_stdout(buffer):
         pool.submit(command.upgrade, config, "head", True).result()
     assert "CREATE TABLE line_items" in buffer.getvalue()
+
+
+def test_organization_settings_migration_backfills_and_round_trips(admin_url: str) -> None:
+    """0003 -> 0004 backfills International defaults without touching other data; the downgrade
+    removes the columns and the permission; re-upgrade works."""
+    import json
+
+    name = f"mig_{secrets.token_hex(6)}"
+    url = _with_database(admin_url, name)
+    run_sync(_admin(admin_url, f'CREATE DATABASE "{name}"'))
+    try:
+        migrate(url, "0003")
+        run_sync(
+            _admin(
+                url,
+                "INSERT INTO organizations (name, slug, status) VALUES ('Legacy Org', 'legacy-org', 'active')",
+            )
+        )
+        migrate(url, "head")
+
+        async def read() -> tuple[object, ...]:
+            conn = await asyncpg.connect(url.replace("+asyncpg", ""))
+            try:
+                org = await conn.fetchrow(
+                    "SELECT name, slug, settings::text AS s, settings_version FROM organizations"
+                )
+                perm = await conn.fetchval(
+                    "SELECT count(*) FROM permissions WHERE code='organization.configure'"
+                )
+                grants = await conn.fetchval(
+                    "SELECT count(*) FROM role_permissions rp JOIN permissions p "
+                    "ON p.id = rp.permission_id WHERE p.code='organization.configure'"
+                )
+                return (
+                    org["name"],
+                    org["slug"],
+                    json.loads(org["s"]),
+                    org["settings_version"],
+                    perm,
+                    grants,
+                )
+            finally:
+                await conn.close()
+
+        name_, slug, settings, version, perm, grants = run_sync(read())
+        assert (name_, slug, version, perm, grants) == ("Legacy Org", "legacy-org", 1, 1, 0)
+        from procurement.schemas.organization_settings import default_settings_document
+
+        assert settings == default_settings_document()
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(command.downgrade, alembic_config(url), "0003").result()
+
+        async def after_downgrade() -> tuple[set[str], int, str]:
+            conn = await asyncpg.connect(url.replace("+asyncpg", ""))
+            try:
+                cols = {
+                    r["column_name"]
+                    for r in await conn.fetch(
+                        "SELECT column_name FROM information_schema.columns "
+                        "WHERE table_name='organizations'"
+                    )
+                }
+                perms = await conn.fetchval(
+                    "SELECT count(*) FROM permissions WHERE code='organization.configure'"
+                )
+                return cols, perms, await conn.fetchval("SELECT name FROM organizations")
+            finally:
+                await conn.close()
+
+        cols, perms, org_name = run_sync(after_downgrade())
+        assert "settings" not in cols and "settings_version" not in cols and perms == 0
+        assert org_name == "Legacy Org"  # organization data survives the downgrade
+        migrate(url)
+        tables, diffs, *_ = run_sync(_inspect(url))
+        assert tables == EXPECTED_TABLES and diffs == []
+    finally:
+        run_sync(_admin(admin_url, f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))

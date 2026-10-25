@@ -40,7 +40,6 @@ from procurement.models import (
 from procurement.models.enums import (
     DocumentStatus,
     ImportJobStatus,
-    SupplierStatus,
 )
 from procurement.schemas.imports import (
     ConfirmRequest,
@@ -290,10 +289,13 @@ class ImportService:
                 "Refresh the preview and review it again.",
             )
         counts = analysis.plan.counts()
-        if counts["rows_rejected"] and not body.acknowledge_rejected_rows:
+        skipped = counts["rows_rejected"] + counts["quotes_blocked"]
+        if skipped and not body.acknowledge_rejected_rows:
             raise AppError(
                 ErrorCode.IMPORT_INVALID_STATE,
-                f"{counts['rows_rejected']} row(s) will be skipped; acknowledge to continue.",
+                f"{counts['rows_rejected']} rejected row(s) and {counts['quotes_blocked']} "
+                "quote(s) with an unresolved supplier will not be imported; "
+                "acknowledge to continue.",
             )
         if not self._has_work(counts):
             raise AppError(ErrorCode.IMPORT_INVALID_STATE, "There is nothing new to import.")
@@ -327,7 +329,6 @@ class ImportService:
             for k in (
                 "products_to_create",
                 "aliases_to_add",
-                "suppliers_to_create",
                 "supplier_links_to_create",
                 "quotes_to_create",
             )
@@ -563,6 +564,7 @@ class ImportService:
                     row=rp.row,
                     sheet=rp.sheet,
                     action=rp.action,
+                    status=rp.status,
                     values=values,
                     flags=list(plan_prod.review_reasons) if plan_prod and first_row else [],
                     candidates=[
@@ -610,7 +612,7 @@ class ImportService:
             rows_truncated=len(selected) < len(a.plan.rows),
             preview_sha256=fingerprint,
             can_confirm=can_confirm,
-            requires_acknowledgement=counts["rows_rejected"] > 0,
+            requires_acknowledgement=(counts["rows_rejected"] + counts["quotes_blocked"]) > 0,
         )
         job.preview = preview.model_dump(mode="json")
         job.column_mapping = {
@@ -642,22 +644,12 @@ class ImportService:
             if rp.product_ref is not None and rp.product_ref not in first_row and res.normalized:
                 first_row[rp.product_ref] = (rp, res)
 
-        supplier_ids: dict[str, uuid.UUID] = {}
-        created_suppliers = 0
-        for sp in a.plan.suppliers:
-            if sp.existing_id is not None:
-                supplier_ids[sp.key] = sp.existing_id
-                continue
-            sup = Supplier(
-                id=uuid.uuid4(),
-                organization_id=org,
-                name=sp.name,
-                normalized_name=normalize_name(sp.name),
-                status=SupplierStatus.PENDING_REVIEW,
-            )
-            self._s.add(sup)
-            supplier_ids[sp.key] = sup.id
-            created_suppliers += 1
+        # Imports never create or merge suppliers: only exact, unambiguous existing matches link.
+        supplier_ids: dict[str, uuid.UUID] = {
+            sp.key: sp.existing_id
+            for sp in a.plan.suppliers
+            if sp.status == "resolved" and sp.existing_id is not None
+        }
 
         product_ids: dict[int, uuid.UUID] = {}
         created_products = aliases = 0
@@ -717,7 +709,11 @@ class ImportService:
         linked: set[tuple[uuid.UUID, uuid.UUID]] = set()
         for res, rp in zip(a.results, a.plan.rows, strict=True):
             n = res.normalized
-            if n is None or rp.action in ("rejected", "duplicate_row") or rp.supplier_key is None:
+            if (
+                n is None
+                or rp.action in ("rejected", "duplicate_row")
+                or rp.supplier_key not in supplier_ids
+            ):
                 continue
             assert rp.product_ref is not None
             pid, sid = product_ids[rp.product_ref], supplier_ids[rp.supplier_key]
@@ -762,10 +758,11 @@ class ImportService:
             "products_flagged_for_review": c["products_flagged_for_review"],
             "products_matched_existing": c["products_matched_existing"],
             "aliases_added": aliases,
-            "suppliers_created": created_suppliers,
+            "suppliers_created": 0,  # imports never create suppliers
             "supplier_links_created": links,
             "quotes_created": quotes,
             "quotes_skipped_duplicate": c["quotes_duplicate"],
+            "quotes_skipped_supplier_unresolved": c["quotes_blocked"],
             "rows_rejected": c["rows_rejected"],
             "rows_duplicate": c["rows_duplicate"],
         }

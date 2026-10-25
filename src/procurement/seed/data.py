@@ -16,6 +16,7 @@ PERMISSIONS = {
     "search.run": "Run and refresh product/supplier searches",
     "inquiry.read": "View procurement requests and comparisons",
     "inquiry.approve": "Approve, reject or request clarification on a request",
+    "organization.configure": "Change organization settings (operating profile, language, currency)",
 }
 ROLES = {
     "category_manager": list(PERMISSIONS),

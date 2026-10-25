@@ -66,12 +66,45 @@ def payload_hash(payload: dict[str, object]) -> str:
     return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()
 
 
+async def _top_up_permissions(session: AsyncSession, org_id: uuid.UUID) -> None:
+    """Demo organization only: grant permissions introduced after it was first seeded."""
+    for code, desc in data.PERMISSIONS.items():
+        perm_id = (
+            await session.execute(select(Permission.id).where(Permission.code == code))
+        ).scalar_one_or_none()
+        if perm_id is None:
+            perm_id = sid("perm", code)
+            session.add(Permission(id=perm_id, code=code, description=desc))
+            await session.flush()
+        for role_name, codes in data.ROLES.items():
+            if code not in codes:
+                continue
+            role_id = (
+                await session.execute(
+                    select(Role.id).where(Role.organization_id == org_id, Role.name == role_name)
+                )
+            ).scalar_one_or_none()
+            if role_id is None:
+                continue
+            granted = (
+                await session.execute(
+                    select(RolePermission.role_id).where(
+                        RolePermission.role_id == role_id, RolePermission.permission_id == perm_id
+                    )
+                )
+            ).first()
+            if granted is None:
+                session.add(RolePermission(role_id=role_id, permission_id=perm_id))
+    await session.flush()
+
+
 async def seed(session: AsyncSession) -> bool:
     """Returns False when already seeded. Caller owns the transaction."""
     exists = (
         await session.execute(select(Organization.id).where(Organization.slug == data.ORG_SLUG))
     ).first()
     if exists:
+        await _top_up_permissions(session, exists[0])
         return False
     now = utcnow()
     org_id = sid("org")

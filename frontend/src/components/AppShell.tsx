@@ -3,18 +3,9 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
-import { messages as m } from "@/lib/messages";
+import { useI18n } from "@/lib/i18n";
+import { parseLocale } from "@/lib/locale";
 import { useUser } from "@/lib/user";
-
-const NAV = [
-  { href: "/", label: m.nav.dashboard, enabled: true },
-  { href: "/upload", label: m.nav.upload, enabled: true },
-  { href: "/catalog", label: m.nav.catalog, enabled: true },
-  { href: "/discovery", label: m.nav.discovery, enabled: true },
-  { href: "/comparison", label: m.nav.comparison, enabled: false },
-  { href: "/review", label: m.nav.review, enabled: false },
-  { href: "/history", label: m.nav.history, enabled: true },
-];
 
 function isActive(pathname: string, href: string): boolean {
   return href === "/" ? pathname === "/" : pathname.startsWith(href);
@@ -24,9 +15,20 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const { users, current, select } = useUser();
   const [open, setOpen] = useState(false);
+  const { t: m, personal, setPersonal, org } = useI18n();
+  const NAV = [
+    { href: "/", label: m.nav.dashboard, enabled: true },
+    { href: "/upload", label: m.nav.upload, enabled: true },
+    { href: "/catalog", label: m.nav.catalog, enabled: true },
+    { href: "/discovery", label: m.nav.discovery, enabled: true },
+    { href: "/comparison", label: m.nav.comparison, enabled: false },
+    { href: "/review", label: m.nav.review, enabled: false },
+    { href: "/history", label: m.nav.history, enabled: true },
+    { href: "/settings", label: m.nav.settings, enabled: true },
+  ];
 
   const nav = (
-    <nav aria-label="Primary" className="flex flex-col gap-1 p-3">
+    <nav aria-label={m.app.primaryNav} className="flex flex-col gap-1 p-3">
       {NAV.map((item) =>
         item.enabled ? (
           <Link
@@ -86,12 +88,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             aria-controls="mobile-nav"
             onClick={() => setOpen((v) => !v)}
           >
-            Menu
+            {m.app.menu}
           </button>
           <span className="hidden text-sm text-slate-500 md:inline">
             {m.app.tagline}
           </span>
-          <label className="ml-auto flex min-w-0 items-center gap-2 text-sm">
+          <label className="ms-auto flex min-w-0 items-center gap-2 text-sm">
             <span className="sr-only text-slate-600 sm:not-sr-only">{m.app.signedInAs}</span>
             <select
               className="min-w-0 max-w-[12rem] rounded border border-slate-300 bg-white px-2 py-1.5 sm:max-w-[16rem]"
@@ -106,6 +108,21 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   {u.display_name}
                 </option>
               ))}
+            </select>
+          </label>
+          <label className="flex items-center gap-2 text-sm">
+            <span className="sr-only text-slate-600 sm:not-sr-only">{m.app.language}</span>
+            <select
+              className="rounded border border-slate-300 bg-white px-2 py-1.5"
+              value={personal ?? ""}
+              onChange={(e) => setPersonal(parseLocale(e.target.value))}
+            >
+              <option value="">
+                {m.app.languageOrg}
+                {org ? ` (${org.settings.language === "fa" ? "فارسی" : "English"})` : ""}
+              </option>
+              <option value="fa">فارسی</option>
+              <option value="en">English</option>
             </select>
           </label>
         </header>
