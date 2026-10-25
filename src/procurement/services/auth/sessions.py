@@ -72,6 +72,10 @@ async def create_session(
 ) -> tuple[str, AuthSession]:
     token = secrets.token_urlsafe(32)
     now = utcnow()
+    # housekeeping: forget sessions that ended more than a week ago (keeps the table small)
+    await session.execute(
+        delete(AuthSession).where(AuthSession.absolute_expires_at < now - timedelta(days=7))
+    )
     row = AuthSession(
         token_hash=hash_token(token),
         user_id=user_id,

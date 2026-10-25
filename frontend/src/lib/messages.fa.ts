@@ -232,7 +232,7 @@ export const messagesFa: Messages = {
   errors: {
     unreachable: "به API دسترسی نیست. بررسی کنید که بک‌اند در حال اجراست (make api).",
     forbidden: "نقش شما اجازهٔ این کار را نمی‌دهد.",
-    unauthenticated: "برای ادامه یک کاربر نمایشی انتخاب کنید.",
+    unauthenticated: "نشست شما پایان یافته است. لطفاً دوباره وارد شوید.",
     generic: "مشکلی پیش آمد. دوباره تلاش کنید.",
   },
 };

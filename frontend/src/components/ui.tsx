@@ -7,7 +7,10 @@ export function errorText(error: unknown, m: Messages = en): string {
     if (error.code === "UNREACHABLE") return m.errors.unreachable;
     if (error.status === 403) return m.errors.forbidden;
     if (error.status === 401) return m.errors.unauthenticated;
-    if (error.status >= 400 && error.status < 500 && error.message) return error.message;
+    const safeMessage = error.status === 503 && error.code === "MALWARE_SCAN_UNAVAILABLE";
+    if (((error.status >= 400 && error.status < 500) || safeMessage) && error.message) {
+      return error.message;
+    }
   }
   return m.errors.generic;
 }

@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from procurement.api import auth, catalog, health, imports, organization, search, v1
 from procurement.api.limits import BodySizeLimitMiddleware
+from procurement.api.security_headers import SecurityHeadersMiddleware
 from procurement.core.config import Settings, get_settings
 from procurement.core.errors import AppError, ErrorCode
 from procurement.core.logging import configure_logging
@@ -70,6 +71,7 @@ def create_app(
     app.state.scanner = build_scanner(settings)
     app.state.oidc = OidcClient(settings, oidc_http) if settings.oidc_configured else None
     app.state.search_provider = search_provider or build_provider(settings)
+    app.add_middleware(SecurityHeadersMiddleware)
     app.add_middleware(
         BodySizeLimitMiddleware,
         max_bytes=settings.max_upload_bytes,

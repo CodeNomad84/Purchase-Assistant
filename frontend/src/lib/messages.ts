@@ -305,7 +305,7 @@ export const messages = {
     unreachable:
       "The API is not reachable. Check that the backend is running (make api).",
     forbidden: "Your role does not permit this action.",
-    unauthenticated: "Select a demo user to continue.",
+    unauthenticated: "Your session has ended. Please sign in again.",
     generic: "Something went wrong. Please try again.",
   },
 };

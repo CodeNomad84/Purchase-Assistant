@@ -111,6 +111,8 @@ class Settings(BaseSettings):
                 raise ValueError("OIDC_ISSUER must use https (OIDC_ALLOW_INSECURE_HTTP for local)")
         if self.app_env in ("staging", "production") and not self.clamd_address:
             raise ValueError("CLAMD_ADDRESS (malware scanner) must be set in staging/production")
+        if any(o.strip() in ("*", "null") for o in self.cors_origins):
+            raise ValueError("CORS_ORIGINS must list explicit origins (credentials are allowed)")
         bad = {a for a in self.oidc_allowed_algorithms if not a.startswith(("RS", "ES", "PS"))}
         if bad or not self.oidc_allowed_algorithms:
             raise ValueError("OIDC_ALLOWED_ALGORITHMS must be asymmetric (RS*/ES*/PS*)")

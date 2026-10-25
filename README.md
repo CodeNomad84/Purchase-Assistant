@@ -139,10 +139,26 @@ else is *Unknown*. Listings, snippets and historical quotes are never treated as
 Search results are untrusted text: stored and shown as text, never executed or followed, and links
 to private/internal addresses are dropped.
 
+## Authentication, sessions and upload scanning (Prompt 2 / A3-A4)
+- **Real login**: OpenID Connect authorization code + PKCE against any standards-compliant provider
+  (discovery + JWKS, asymmetric algorithms only, issuer/audience/expiry/nonce/state checked, JWKS
+  rotation handled). The API is a backend-for-frontend: the browser only gets an opaque HttpOnly,
+  SameSite=Lax cookie (`__Host-` prefixed and Secure in staging/production); identity-provider tokens
+  are validated and discarded. State-changing calls need the session's `X-CSRF-Token` and a trusted
+  `Origin`. Users must be **pre-provisioned** (no auto-creation); an email only claims an existing,
+  unlinked account when the provider says it is verified. Details: `docs/prompt2-final-report.md`.
+- **Local development without an identity provider**: leave `OIDC_ISSUER` unset; `DEV_AUTH_ENABLED=true`
+  keeps the labelled `X-Dev-User` selector (loopback clients only). It is refused in staging/production
+  and cannot be combined with OIDC.
+- **Malware scanning**: ClamAV `clamd` adapter (`CLAMD_ADDRESS`). Files are scanned *before* they are
+  stored or parsed; an infected file, a scanner error, timeout or malformed reply all reject the upload
+  (fail closed). `CLAMD_ADDRESS` is mandatory in staging/production.
+- Browser acceptance scripts: `e2e/` (see `docs/prompt2-deployment-checklist.md`).
+
 ## NOT production-ready (replace before real deployment)
-- **Authentication** is a development stub: the `X-Dev-User` header names a seeded user with no
-  credential. Replace with OIDC/SAML; the app refuses `DEV_AUTH_ENABLED=true` in staging/production.
-- Authorization (role -> permission, organization from membership) is real and server-side.
+- Live login against a real identity provider has **not** been verified here (only an isolated test
+  provider); see `docs/prompt2-final-report.md` for the open items.
+- No rate limiting on login/upload, no user/role administration UI, no TLS termination (deployment concern).
 - Secrets come from `.env` only; use a secret manager in deployment.
 - No real supplier communication, purchase orders or payments exist in this demo.
 

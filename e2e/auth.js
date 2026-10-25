@@ -99,7 +99,9 @@ const { WEB, API, check, browser, signIn, sql, summary } = require("./lib");
     await check("viewer sees settings read-only", async () => {
       await page.getByRole("heading", { name: /organization settings/i }).first().waitFor({ timeout: 15000 });
       const text = await page.locator("main").innerText();
-      return /do not have permission|read-only|cannot change/i.test(text) || text.slice(0, 160);
+      const save = page.getByRole("button", { name: /save settings/i });
+      const saveBlocked = (await save.count()) === 0 || (await save.isDisabled());
+      return (/your role does not permit changing them/i.test(text) && saveBlocked) || text.slice(0, 160);
     });
     await check("viewer: API refuses an import upload with 403", async () => {
       const r = await page.evaluate(async (api) => {
