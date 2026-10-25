@@ -94,7 +94,9 @@ async def env(
             user = User(email=email, display_name=email.split("@")[0])
             session.add(user)
             await session.flush()
-            session.add(UserRoleAssignment(organization_id=other.id, user_id=user.id, role_id=role.id))
+            session.add(
+                UserRoleAssignment(organization_id=other.id, user_id=user.id, role_id=role.id)
+            )
         await session.execute(
             update(User).where(User.email == "disabled@other.example").values(is_active=False)
         )
@@ -113,7 +115,9 @@ async def env(
         ).scalar_one()
         session.add_all(
             [
-                UserRoleAssignment(organization_id=demo.id, user_id=multi.id, role_id=demo_viewer.id),
+                UserRoleAssignment(
+                    organization_id=demo.id, user_id=multi.id, role_id=demo_viewer.id
+                ),
                 UserRoleAssignment(organization_id=other.id, user_id=multi.id, role_id=role.id),
             ]
         )
@@ -193,7 +197,8 @@ async def test_first_login_links_identity_and_second_uses_subject(env: Env) -> N
 
 
 @pytest.mark.parametrize(
-    "return_to", ["https://evil.example/x", "//evil.example", "/\\evil.example", "javascript:alert(1)"]
+    "return_to",
+    ["https://evil.example/x", "//evil.example", "/\\evil.example", "javascript:alert(1)"],
 )
 async def test_open_redirect_is_blocked(env: Env, return_to: str) -> None:
     r = await env.login(sub_of(MANAGER), return_to=return_to)
@@ -325,7 +330,9 @@ async def test_expired_login_attempt_is_rejected(env: Env) -> None:
     start = await env.client.get("/api/v1/auth/login")
     callback = env.provider.approve(start.headers["location"], sub_of(MANAGER))
     async with env.sm() as session, session.begin():
-        await session.execute(update(AuthLoginAttempt).values(expires_at=utcnow().replace(year=2000)))
+        await session.execute(
+            update(AuthLoginAttempt).values(expires_at=utcnow().replace(year=2000))
+        )
     r = await env.client.get(callback)
     assert r.headers["location"].endswith("auth_error=failed")
 
@@ -376,7 +383,9 @@ async def test_logout_requires_csrf(env: Env) -> None:
 async def test_idle_session_expires(env: Env) -> None:
     await env.login(sub_of(MANAGER))
     async with env.sm() as session, session.begin():
-        await session.execute(update(AuthSession).values(idle_expires_at=utcnow().replace(year=2000)))
+        await session.execute(
+            update(AuthSession).values(idle_expires_at=utcnow().replace(year=2000))
+        )
     r = await env.client.get("/api/v1/me")
     assert r.status_code == 401
     assert (await env.client.get("/api/v1/auth/session")).json()["authenticated"] is False
@@ -542,7 +551,9 @@ async def test_multi_org_user_must_select_and_can_only_pick_own_orgs(env: Env) -
     s = (await env.client.get("/api/v1/auth/session")).json()
     assert s["needs_organization"] is True and len(s["organizations"]) == 2
     blocked = await env.client.get("/api/v1/products")
-    assert blocked.status_code == 409 and blocked.json()["error"]["code"] == "AMBIGUOUS_ORGANIZATION"
+    assert (
+        blocked.status_code == 409 and blocked.json()["error"]["code"] == "AMBIGUOUS_ORGANIZATION"
+    )
     headers = await env.csrf()
     stranger_org = uuid.uuid4()
     refused = await env.client.post(
@@ -567,7 +578,9 @@ async def test_multi_org_user_must_select_and_can_only_pick_own_orgs(env: Env) -
 
 
 async def test_organization_selection_needs_a_session(env: Env) -> None:
-    r = await env.client.post("/api/v1/auth/organization", json={"organization_id": str(uuid.uuid4())})
+    r = await env.client.post(
+        "/api/v1/auth/organization", json={"organization_id": str(uuid.uuid4())}
+    )
     assert r.status_code == 401
 
 
@@ -626,6 +639,7 @@ def test_dev_auth_cannot_be_enabled_outside_local(env_name: str) -> None:
         "oidc_client_id": "c",
         "public_api_url": "https://api.example",
         "web_base_url": "https://app.example",
+        "clamd_address": "clamav:3310",
     }
     Settings(_env_file=None, dev_auth_enabled=False, **base)  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="DEV_AUTH_ENABLED"):
@@ -649,6 +663,7 @@ def test_production_requires_oidc_https_and_secure_cookies(env_name: str) -> Non
         "database_url": "postgresql+asyncpg://u:p@h/d",
         "app_env": env_name,
         "dev_auth_enabled": False,
+        "clamd_address": "clamav:3310",
     }
     with pytest.raises(ValueError, match="OIDC must be configured"):
         Settings(_env_file=None, **kw)  # type: ignore[arg-type]
@@ -692,7 +707,10 @@ def test_plain_http_issuer_needs_explicit_local_opt_in() -> None:
 
 
 async def test_dev_auth_remains_available_for_local_development(
-    database_url: str, engine: AsyncEngine, sessionmaker: async_sessionmaker[AsyncSession], tmp_path: Path
+    database_url: str,
+    engine: AsyncEngine,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
 ) -> None:
     async with sessionmaker() as session, session.begin():
         await seed(session)
@@ -710,7 +728,10 @@ async def test_dev_auth_remains_available_for_local_development(
 
 
 async def test_dev_header_refused_for_non_loopback_clients(
-    database_url: str, engine: AsyncEngine, sessionmaker: async_sessionmaker[AsyncSession], tmp_path: Path
+    database_url: str,
+    engine: AsyncEngine,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
 ) -> None:
     async with sessionmaker() as session, session.begin():
         await seed(session)
@@ -733,7 +754,10 @@ def test_cookie_name_is_host_prefixed_and_secure_in_production() -> None:
         oidc_client_id="c",
         public_api_url="https://api.example",
         web_base_url="https://app.example",
+        clamd_address="clamav:3310",
     )
     assert cookie_name(prod).startswith("__Host-")
     local: Callable[..., str] = cookie_name
-    assert not local(Settings(database_url="postgresql+asyncpg://u:p@h/d", _env_file=None)).startswith("__Host-")
+    assert not local(
+        Settings(database_url="postgresql+asyncpg://u:p@h/d", _env_file=None)
+    ).startswith("__Host-")

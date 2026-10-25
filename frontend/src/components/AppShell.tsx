@@ -2,18 +2,116 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useI18n } from "@/lib/i18n";
 import { parseLocale } from "@/lib/locale";
-import { useUser } from "@/lib/user";
+import { loginUrl, useUser } from "@/lib/user";
 
 function isActive(pathname: string, href: string): boolean {
   return href === "/" ? pathname === "/" : pathname.startsWith(href);
 }
 
-export function AppShell({ children }: { children: React.ReactNode }) {
+function Centered({ children }: { children: React.ReactNode }) {
+  return (
+    <main className="mx-auto flex min-h-screen max-w-md flex-col justify-center gap-4 p-6">
+      {children}
+    </main>
+  );
+}
+
+/** Renders nothing protected until the session is verified and an organization is active. */
+function AuthGate({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const { users, current, select } = useUser();
+  const { status, loginAvailable, authError, organizations, account, selectOrganization, logout } =
+    useUser();
+  const { t: m } = useI18n();
+  const autoRedirect = status === "anonymous" && loginAvailable && !authError;
+  useEffect(() => {
+    if (autoRedirect) window.location.assign(loginUrl(pathname || "/"));
+  }, [autoRedirect, pathname]);
+
+  if (status === "authenticated") return <>{children}</>;
+  if (status === "loading") {
+    return (
+      <Centered>
+        <p role="status">{m.auth.checking}</p>
+      </Centered>
+    );
+  }
+  if (status === "needs_organization") {
+    return (
+      <Centered>
+        <h1 className="text-xl font-semibold">{m.auth.chooseOrgTitle}</h1>
+        <p className="text-sm text-slate-600">{m.auth.chooseOrgIntro}</p>
+        <ul className="space-y-2">
+          {organizations.map((o) => (
+            <li key={o.id}>
+              <button
+                type="button"
+                className="w-full rounded border border-slate-300 bg-white px-3 py-2 text-start hover:bg-slate-50"
+                onClick={() => void selectOrganization(o.id)}
+              >
+                {o.name}
+              </button>
+            </li>
+          ))}
+        </ul>
+        <p className="text-xs text-slate-500">
+          {m.auth.signedInAs} {account?.email}{" "}
+          <button type="button" className="underline" onClick={() => void logout()}>
+            {m.auth.signOut}
+          </button>
+        </p>
+      </Centered>
+    );
+  }
+  if (autoRedirect) {
+    return (
+      <Centered>
+        <p role="status">{m.auth.redirecting}</p>
+      </Centered>
+    );
+  }
+  const message = authError ? (m.auth.errors[authError] ?? m.auth.errors.failed) : null;
+  return (
+    <Centered>
+      <h1 className="text-xl font-semibold">{m.auth.signInTitle}</h1>
+      {message && (
+        <p role="alert" data-testid="auth-error" className="rounded border border-red-200 bg-red-50 p-3 text-sm text-red-800">
+          {message}
+        </p>
+      )}
+      {loginAvailable ? (
+        <>
+          <p className="text-sm text-slate-600">{m.auth.signInIntro}</p>
+          <button
+            type="button"
+            className="rounded bg-blue-700 px-4 py-2 font-medium text-white hover:bg-blue-800"
+            onClick={() => window.location.assign(loginUrl("/"))}
+          >
+            {m.auth.signIn}
+          </button>
+        </>
+      ) : (
+        !message && <p className="text-sm text-slate-600">{m.auth.errors.unavailable}</p>
+      )}
+    </Centered>
+  );
+}
+
+export function AppShell({ children }: { children: React.ReactNode }) {
+  return (
+    <AuthGate>
+      <Shell>{children}</Shell>
+    </AuthGate>
+  );
+}
+
+function Shell({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
+  const { users, current, select, devAuth, organization, organizations, logout, selectOrganization } =
+    useUser();
+  const [signingOut, setSigningOut] = useState(false);
   const [open, setOpen] = useState(false);
   const { t: m, personal, setPersonal, org } = useI18n();
   const NAV = [
@@ -93,23 +191,65 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <span className="hidden text-sm text-slate-500 md:inline">
             {m.app.tagline}
           </span>
-          <label className="ms-auto flex min-w-0 items-center gap-2 text-sm">
-            <span className="sr-only text-slate-600 sm:not-sr-only">{m.app.signedInAs}</span>
-            <select
-              className="min-w-0 max-w-[12rem] rounded border border-slate-300 bg-white px-2 py-1.5 sm:max-w-[16rem]"
-              value={current?.email ?? ""}
-              onChange={(e) => select(e.target.value)}
-              disabled={users.length === 0}
-              title={m.app.devAuthNote}
-            >
-              {users.length === 0 && <option value="">—</option>}
-              {users.map((u) => (
-                <option key={u.email} value={u.email}>
-                  {u.display_name}
-                </option>
-              ))}
-            </select>
-          </label>
+          {devAuth ? (
+            <label className="ms-auto flex min-w-0 items-center gap-2 text-sm">
+              <span className="rounded bg-amber-200 px-1.5 py-0.5 text-xs font-semibold text-amber-900">
+                DEV
+              </span>
+              <span className="sr-only text-slate-600 sm:not-sr-only">{m.auth.devIdentity}</span>
+              <select
+                className="min-w-0 max-w-[12rem] rounded border border-slate-300 bg-white px-2 py-1.5 sm:max-w-[16rem]"
+                value={current?.email ?? ""}
+                onChange={(e) => select(e.target.value)}
+                disabled={users.length === 0}
+                title={m.app.devAuthNote}
+              >
+                {users.length === 0 && <option value="">—</option>}
+                {users.map((u) => (
+                  <option key={u.email} value={u.email}>
+                    {u.display_name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : (
+            <div className="ms-auto flex min-w-0 items-center gap-3 text-sm" data-testid="identity">
+              <span className="min-w-0 truncate" title={current?.email}>
+                <span className="font-medium">{current?.display_name}</span>
+                {organization && (
+                  <span className="text-slate-500">
+                    {" · "}
+                    <span data-testid="active-org">{organization.name}</span>
+                  </span>
+                )}
+              </span>
+              {organizations.length > 1 && organization && (
+                <select
+                  aria-label={m.auth.switchOrg}
+                  className="max-w-[10rem] rounded border border-slate-300 bg-white px-2 py-1"
+                  value={organization.id}
+                  onChange={(e) => void selectOrganization(e.target.value)}
+                >
+                  {organizations.map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <button
+                type="button"
+                disabled={signingOut}
+                className="rounded border border-slate-300 px-2 py-1 hover:bg-slate-50"
+                onClick={() => {
+                  setSigningOut(true);
+                  void logout();
+                }}
+              >
+                {signingOut ? m.auth.signingOut : m.auth.signOut}
+              </button>
+            </div>
+          )}
           <label className="flex items-center gap-2 text-sm">
             <span className="sr-only text-slate-600 sm:not-sr-only">{m.app.language}</span>
             <select

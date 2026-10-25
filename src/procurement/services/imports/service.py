@@ -187,10 +187,20 @@ class ImportService:
     ) -> ImportJobOut:
         kind = kind_for(filename)
         display = safe_display_name(filename)
-        stored, path = await self._storage.save(
-            self._org, chunks, kind, self._settings.max_upload_bytes
-        )
-        scan = self._scanner.scan(path)
+        scan_result: list[str] = []
+
+        async def scan_temp(tmp: Path) -> None:
+            scan_result.append(await self._scanner.scan(tmp))
+
+        try:
+            stored, path = await self._storage.save(
+                self._org, chunks, kind, self._settings.max_upload_bytes, inspect=scan_temp
+            )
+        except AppError as exc:
+            if exc.code in (ErrorCode.MALWARE_DETECTED, ErrorCode.MALWARE_SCAN_UNAVAILABLE):
+                await self._audit_rejected_upload(display, exc)
+            raise
+        scan = scan_result[0] if scan_result else "not_configured"
 
         doc = await self._find_document(stored.sha256)
         if doc is not None:
@@ -349,9 +359,30 @@ class ImportService:
         if job.status not in allowed:
             raise AppError(ErrorCode.IMPORT_INVALID_STATE, f"This import is {job.status.value}.")
 
+    async def _audit_rejected_upload(self, display_name: str, exc: AppError) -> None:
+        """Record WHY an upload was refused (no file content, no scanner output)."""
+        cause = exc.__cause__
+        details: dict[str, str] = {"reason": str(exc.code), "file": display_name}
+        signature = getattr(cause, "signature", None)
+        if isinstance(signature, str):
+            details["signature"] = signature  # sanitised by the scanner adapter
+        self._s.add(
+            AuditLog(
+                organization_id=self._org,
+                actor_user_id=self._p.user_id,
+                action="import.upload_rejected",
+                entity_type="import_job",
+                entity_id=None,
+                details=details,
+            )
+        )
+        await self._s.commit()
+
     def _path(self, doc: SourceDocument) -> Path:
         if doc.storage_uri is None:
             raise AppError(ErrorCode.IMPORT_INVALID_STATE, "The uploaded file is no longer stored.")
+        if not doc.storage_uri.startswith(f"{self._org}/"):  # defence in depth: tenant prefix
+            raise AppError(ErrorCode.NOT_FOUND, "Import not found.")
         return self._storage.path_for(doc.storage_uri)
 
     async def _find_document(self, sha: str) -> SourceDocument | None:

@@ -46,6 +46,11 @@ class Settings(BaseSettings):
     max_upload_bytes: int = 20 * 1024 * 1024  # provisional demo limit
     unit_aliases_file: str | None = None  # optional JSON {alias: CANONICAL}; see .env.example
     max_import_rows: int = 20_000
+    # ClamAV clamd (host:port or unix:/path). Required in staging/production; when set, an
+    # unreachable scanner rejects uploads (fail closed) in every environment.
+    clamd_address: str | None = None
+    clamd_connect_timeout_seconds: float = 3.0
+    clamd_scan_timeout_seconds: float = 30.0
     # External search. "auto" = a live provider if its key is set, else the labeled demo provider.
     search_provider: Literal["auto", "demo", "tavily", "serper"] = "auto"
     tavily_api_key: SecretStr | None = None
@@ -104,6 +109,8 @@ class Settings(BaseSettings):
         elif self.oidc_issuer and not self.oidc_issuer.startswith("https://"):
             if not self.oidc_allow_insecure_http:
                 raise ValueError("OIDC_ISSUER must use https (OIDC_ALLOW_INSECURE_HTTP for local)")
+        if self.app_env in ("staging", "production") and not self.clamd_address:
+            raise ValueError("CLAMD_ADDRESS (malware scanner) must be set in staging/production")
         bad = {a for a in self.oidc_allowed_algorithms if not a.startswith(("RS", "ES", "PS"))}
         if bad or not self.oidc_allowed_algorithms:
             raise ValueError("OIDC_ALLOWED_ALGORITHMS must be asymmetric (RS*/ES*/PS*)")

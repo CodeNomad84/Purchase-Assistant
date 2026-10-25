@@ -1,29 +1,71 @@
 "use client";
 
-import { createContext, useContext, useEffect, useState } from "react";
-import { apiGet, type DevUser } from "@/lib/api";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import {
+  ApiError,
+  apiBase,
+  apiGet,
+  apiPostNoUser,
+  onUnauthorized,
+  setCsrfToken,
+  setDevIdentityAllowed,
+  type AuthOrganization,
+  type AuthSession,
+  type DevUser,
+} from "@/lib/api";
 
 const STORAGE_KEY = "dev-user-email";
 
+export type AuthStatus = "loading" | "anonymous" | "needs_organization" | "authenticated";
+
+export interface CurrentUser {
+  email: string;
+  display_name: string;
+}
+
 interface UserState {
-  users: DevUser[];
-  current: DevUser | null;
+  /** Overall state; protected content renders only when "authenticated". */
+  status: AuthStatus;
+  /** The identity data requests are made as: null until fully authenticated (org chosen). */
+  current: CurrentUser | null;
+  /** The signed-in account even while an organization still has to be chosen. */
+  account: CurrentUser | null;
   ready: boolean;
+  organization: AuthOrganization | null;
+  organizations: AuthOrganization[];
+  loginAvailable: boolean;
+  /** Local development identity switcher (only when the server reports dev auth). */
+  devAuth: boolean;
+  users: DevUser[];
   select: (email: string) => void;
+  login: (returnTo?: string) => void;
+  logout: () => Promise<void>;
+  selectOrganization: (id: string) => Promise<void>;
+  authError: string | null;
 }
 
 const UserContext = createContext<UserState>({
-  users: [],
+  status: "loading",
   current: null,
+  account: null,
   ready: false,
+  organization: null,
+  organizations: [],
+  loginAvailable: false,
+  devAuth: false,
+  users: [],
   select: () => {},
+  login: () => {},
+  logout: async () => {},
+  selectOrganization: async () => {},
+  authError: null,
 });
 
 function readStored(): string | null {
   try {
     return window.localStorage.getItem(STORAGE_KEY);
   } catch {
-    return null; // storage can be unavailable (private mode); fall back to the default user
+    return null;
   }
 }
 
@@ -31,49 +73,147 @@ function writeStored(email: string): void {
   try {
     window.localStorage.setItem(STORAGE_KEY, email);
   } catch {
-    /* non-essential convenience */
+    /* non-essential convenience (local dev identity only) */
   }
 }
 
-export function UserProvider({ children }: { children: React.ReactNode }) {
-  const [users, setUsers] = useState<DevUser[]>([]);
-  const [email, setEmail] = useState<string | null>(null);
-  const [ready, setReady] = useState(false);
+function takeAuthError(): string | null {
+  const url = new URL(window.location.href);
+  const code = url.searchParams.get("auth_error");
+  if (code) {
+    url.searchParams.delete("auth_error");
+    window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+  }
+  return code;
+}
 
-  useEffect(() => {
-    let cancelled = false;
-    apiGet<DevUser[]>("/api/v1/dev/users")
-      .then((list) => {
-        if (cancelled) return;
-        setUsers(list);
-        const stored = readStored();
-        const manager = list.find((u) => u.roles.includes("category_manager"));
-        const initial =
-          list.find((u) => u.email === stored) ?? manager ?? list[0] ?? null;
-        setEmail(initial?.email ?? null);
-      })
-      .catch(() => {
-        if (!cancelled) setUsers([]);
-      })
-      .finally(() => {
-        if (!cancelled) setReady(true);
-      });
-    return () => {
-      cancelled = true;
-    };
+export function loginUrl(returnTo: string): string {
+  return `${apiBase()}/api/v1/auth/login?return_to=${encodeURIComponent(returnTo)}`;
+}
+
+export function UserProvider({ children }: { children: React.ReactNode }) {
+  const [session, setSession] = useState<AuthSession | null>(null);
+  const [devUsers, setDevUsers] = useState<DevUser[]>([]);
+  const [devEmail, setDevEmail] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  const applySession = useCallback((s: AuthSession) => {
+    setSession(s);
+    setCsrfToken(s.csrf_token);
+    setDevIdentityAllowed(!s.authenticated && s.dev_auth_enabled);
   }, []);
 
-  const select = (next: string) => {
-    setEmail(next);
-    writeStored(next);
-  };
+  const refresh = useCallback(async () => {
+    try {
+      const s = await apiGet<AuthSession>("/api/v1/auth/session");
+      applySession(s);
+      if (!s.authenticated && s.dev_auth_enabled) {
+        const list = await apiGet<DevUser[]>("/api/v1/dev/users");
+        setDevUsers(list);
+        const stored = readStored();
+        const manager = list.find((u) => u.roles.includes("category_manager"));
+        setDevEmail((list.find((u) => u.email === stored) ?? manager ?? list[0])?.email ?? null);
+      }
+    } catch (e) {
+      setSession(null);
+      if (e instanceof ApiError && e.status === 0) setAuthError("unreachable");
+    } finally {
+      setLoaded(true);
+    }
+  }, [applySession]);
 
-  const current = users.find((u) => u.email === email) ?? null;
-  return (
-    <UserContext.Provider value={{ users, current, ready, select }}>
-      {children}
-    </UserContext.Provider>
+  useEffect(() => {
+    const fromUrl = takeAuthError();
+    if (fromUrl) setAuthError(fromUrl);
+    void refresh();
+  }, [refresh]);
+
+  // Any 401 from a data request means the session ended: show the sign-in state, not stale data.
+  useEffect(
+    () =>
+      onUnauthorized(() => {
+        setSession((prev) =>
+          prev?.authenticated
+            ? { ...prev, authenticated: false, auth_mode: "none", user: null, csrf_token: null }
+            : prev,
+        );
+        setCsrfToken(null);
+        setAuthError((e) => e ?? "expired");
+      }),
+    [],
   );
+
+  const login = useCallback((returnTo = "/") => {
+    window.location.assign(loginUrl(returnTo));
+  }, []);
+
+  const logout = useCallback(async () => {
+    let endSession: string | null = null;
+    try {
+      const out = await apiPostNoUser<{ end_session_url: string | null }>("/api/v1/auth/logout", {});
+      endSession = out.end_session_url;
+    } catch {
+      /* the cookie may already be gone; fall through to the signed-out state */
+    }
+    setCsrfToken(null);
+    if (endSession) window.location.assign(endSession);
+    else window.location.assign("/");
+  }, []);
+
+  const selectOrganization = useCallback(
+    async (id: string) => {
+      const s = await apiPostNoUser<AuthSession>("/api/v1/auth/organization", { organization_id: id });
+      applySession(s);
+      // Organization-scoped data and settings must be reloaded for the new tenant.
+      window.location.reload();
+    },
+    [applySession],
+  );
+
+  const select = useCallback((next: string) => {
+    setDevEmail(next);
+    writeStored(next);
+  }, []);
+
+  const value = useMemo<UserState>(() => {
+    const devAuth = !!session && !session.authenticated && session.dev_auth_enabled;
+    let status: AuthStatus = "loading";
+    let current: CurrentUser | null = null;
+    let account: CurrentUser | null = null;
+    if (loaded) {
+      if (session?.authenticated) {
+        account = session.user;
+        current = session.needs_organization ? null : session.user;
+        status = session.needs_organization ? "needs_organization" : "authenticated";
+      } else if (devAuth) {
+        const u = devUsers.find((d) => d.email === devEmail) ?? null;
+        current = u ? { email: u.email, display_name: u.display_name } : null;
+        account = current;
+        status = current ? "authenticated" : "anonymous";
+      } else {
+        status = "anonymous";
+      }
+    }
+    return {
+      status,
+      current,
+      account,
+      ready: loaded,
+      organization: session?.organization ?? null,
+      organizations: session?.organizations ?? [],
+      loginAvailable: !!session?.login_available,
+      devAuth,
+      users: devUsers,
+      select,
+      login,
+      logout,
+      selectOrganization,
+      authError,
+    };
+  }, [session, devUsers, devEmail, loaded, authError, select, login, logout, selectOrganization]);
+
+  return <UserContext.Provider value={value}>{children}</UserContext.Provider>;
 }
 
 export const useUser = () => useContext(UserContext);

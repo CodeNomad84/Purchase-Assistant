@@ -192,7 +192,10 @@ class OidcTestProvider:
             verifier = str(form.get("code_verifier", ""))
             digest = hashlib.sha256(verifier.encode()).digest()
             challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
-            if challenge != record["challenge"] or form.get("redirect_uri") != record["redirect_uri"]:
+            if (
+                challenge != record["challenge"]
+                or form.get("redirect_uri") != record["redirect_uri"]
+            ):
                 return JSONResponse({"error": "invalid_grant"}, status_code=400)
             if provider.client_secret is not None:
                 expected = base64.b64encode(

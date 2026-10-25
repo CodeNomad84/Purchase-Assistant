@@ -16,7 +16,7 @@ from procurement.core.errors import AppError, ErrorCode
 from procurement.core.logging import configure_logging
 from procurement.db.session import create_engine, create_sessionmaker
 from procurement.services.auth.oidc import OidcClient
-from procurement.services.imports.files import LocalFileStorage, NotConfiguredScanner
+from procurement.services.imports.files import LocalFileStorage, build_scanner
 from procurement.services.search.providers.base import SearchProvider
 from procurement.services.search.providers.factory import build_provider
 
@@ -38,6 +38,8 @@ _STATUS = {
     ErrorCode.INTERNAL_ERROR: 500,
     ErrorCode.CAPABILITY_DISABLED: 403,
     ErrorCode.CSRF_FAILED: 403,
+    ErrorCode.MALWARE_DETECTED: 422,
+    ErrorCode.MALWARE_SCAN_UNAVAILABLE: 503,
     ErrorCode.AUTH_FAILED: 401,
     ErrorCode.AUTH_NOT_CONFIGURED: 503,
 }
@@ -65,7 +67,7 @@ def create_app(
     app.state.settings = settings
     app.state.sessionmaker = create_sessionmaker(db_engine)
     app.state.storage = LocalFileStorage(Path(settings.storage_dir))
-    app.state.scanner = NotConfiguredScanner()
+    app.state.scanner = build_scanner(settings)
     app.state.oidc = OidcClient(settings, oidc_http) if settings.oidc_configured else None
     app.state.search_provider = search_provider or build_provider(settings)
     app.add_middleware(

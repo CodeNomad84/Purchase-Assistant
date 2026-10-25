@@ -41,18 +41,67 @@ export interface Dashboard {
   recent_activity: ActivityItem[];
 }
 
+export interface AuthOrganization {
+  id: string;
+  name: string;
+}
+
+export interface AuthSession {
+  authenticated: boolean;
+  auth_mode: "session" | "development" | "none";
+  login_available: boolean;
+  dev_auth_enabled: boolean;
+  user: { email: string; display_name: string } | null;
+  organization: AuthOrganization | null;
+  organizations: AuthOrganization[];
+  needs_organization: boolean;
+  csrf_token: string | null;
+  expires_at: string | null;
+}
+
 export interface DevUser {
   email: string;
   display_name: string;
   roles: string[];
 }
 
+// Session state shared with the UserProvider. The browser holds only an HttpOnly cookie; the CSRF
+// token lives in memory (never localStorage) and is re-read from /auth/session after a reload.
+let csrfToken: string | null = null;
+let devIdentityAllowed = false;
+const unauthorizedListeners = new Set<() => void>();
+
+export function setCsrfToken(token: string | null): void {
+  csrfToken = token;
+}
+
+/** Local development only: lets requests carry X-Dev-User when the server reports dev auth. */
+export function setDevIdentityAllowed(allowed: boolean): void {
+  devIdentityAllowed = allowed;
+}
+
+export function onUnauthorized(listener: () => void): () => void {
+  unauthorizedListeners.add(listener);
+  return () => unauthorizedListeners.delete(listener);
+}
+
+export function apiBase(): string {
+  return API_BASE;
+}
+
 async function request<T>(path: string, init: RequestInit, devUser?: string): Promise<T> {
   let response: Response;
+  const method = (init.method ?? "GET").toUpperCase();
+  const unsafe = method !== "GET" && method !== "HEAD";
   try {
     response = await fetch(`${API_BASE}${path}`, {
       ...init,
-      headers: { ...(init.headers ?? {}), ...(devUser ? { "X-Dev-User": devUser } : {}) },
+      credentials: "include",
+      headers: {
+        ...(init.headers ?? {}),
+        ...(devUser && devIdentityAllowed ? { "X-Dev-User": devUser } : {}),
+        ...(unsafe && csrfToken ? { "X-CSRF-Token": csrfToken } : {}),
+      },
       cache: "no-store",
     });
   } catch {
@@ -70,6 +119,7 @@ async function request<T>(path: string, init: RequestInit, devUser?: string): Pr
     } catch {
       /* non-JSON error body */
     }
+    if (response.status === 401) unauthorizedListeners.forEach((l) => l());
     throw new ApiError(response.status, code, message);
   }
   return (await response.json()) as T;
@@ -89,6 +139,14 @@ export function apiPost<T>(path: string, body: unknown, devUser: string): Promis
     },
     devUser,
   );
+}
+
+export function apiPostNoUser<T>(path: string, body: unknown): Promise<T> {
+  return request<T>(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
 }
 
 export function apiPut<T>(path: string, body: unknown, devUser: string): Promise<T> {

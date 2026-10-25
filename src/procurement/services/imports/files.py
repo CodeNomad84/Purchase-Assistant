@@ -4,11 +4,12 @@ import hashlib
 import re
 import uuid
 import zipfile
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Literal, Protocol
 
+from procurement.core.config import Settings
 from procurement.core.errors import AppError, ErrorCode
 from procurement.legacy.models import FileKind, ParseOptions
 
@@ -59,6 +60,7 @@ class FileStorage(Protocol):
         chunks: AsyncIterator[bytes],
         kind: FileKind,
         max_bytes: int,
+        inspect: Callable[[Path], Awaitable[object]] | None = None,
     ) -> tuple[StoredFile, Path]: ...
 
     def path_for(self, uri: str) -> Path: ...
@@ -81,7 +83,10 @@ class LocalFileStorage:
         chunks: AsyncIterator[bytes],
         kind: FileKind,
         max_bytes: int,
+        inspect: Callable[[Path], Awaitable[object]] | None = None,
     ) -> tuple[StoredFile, Path]:
+        """Stream to a private temp file, validate, run ``inspect`` (the malware scan) and only
+        THEN move it into the store: a rejected file is never persisted or parsed."""
         tmp_dir = self._root / "_incoming"
         tmp_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         tmp = tmp_dir / uuid.uuid4().hex
@@ -101,6 +106,8 @@ class LocalFileStorage:
             if size == 0:
                 raise AppError(ErrorCode.FILE_CONTENT_MISMATCH, "The file is empty.")
             validate_signature(tmp, kind)
+            if inspect is not None:
+                await inspect(tmp)
             sha = digest.hexdigest()
             uri = f"{organization_id}/{sha}.{kind.value}"
             final = self.path_for(uri)
@@ -122,6 +129,21 @@ class LocalFileStorage:
 
     def discard(self, uri: str) -> None:
         self.path_for(uri).unlink(missing_ok=True)
+
+
+MAX_COMPRESSION_RATIO: Final = 200  # legitimate spreadsheet XML compresses far less than this
+RATIO_FLOOR_BYTES: Final = 1 << 20  # ratios of tiny entries are meaningless
+
+
+def _suspicious_entry(info: zipfile.ZipInfo) -> bool:
+    """Encrypted entries, absolute/parent paths, or an extreme compression ratio (zip bomb)."""
+    name = info.filename
+    if info.flag_bits & 0x1 or name.startswith(("/", "\\")) or ".." in Path(name).parts:
+        return True
+    return (
+        info.file_size > RATIO_FLOOR_BYTES
+        and info.file_size / max(info.compress_size, 1) > MAX_COMPRESSION_RATIO
+    )
 
 
 def validate_signature(path: Path, kind: FileKind) -> None:
@@ -146,6 +168,7 @@ def validate_signature(path: Path, kind: FileKind) -> None:
             if (
                 len(infos) > MAX_ZIP_ENTRIES
                 or sum(i.file_size for i in infos) > MAX_ZIP_UNCOMPRESSED
+                or any(_suspicious_entry(i) for i in infos)
             ):
                 raise AppError(
                     ErrorCode.FILE_CONTENT_MISMATCH,
@@ -164,18 +187,32 @@ ScanStatus = Literal["clean", "not_configured"]
 class MalwareScanner(Protocol):
     name: str
 
-    def scan(self, path: Path) -> ScanStatus:
-        """Return ``clean``, or raise :class:`AppError` if the file is rejected."""
+    async def scan(self, path: Path) -> ScanStatus:
+        """Return ``clean``. Raise ``MALWARE_DETECTED`` for an infected file and
+        ``MALWARE_SCAN_UNAVAILABLE`` if no trustworthy verdict could be obtained (never "clean")."""
         ...
 
 
 class NotConfiguredScanner:
-    """Honest default: no scanning happens, and the preview says so."""
+    """Local development only: no scanning happens, and the preview says so. ``Settings``
+    refuses staging/production without a real scanner, so this cannot be used there."""
 
     name = "none"
 
-    def scan(self, path: Path) -> ScanStatus:
+    async def scan(self, path: Path) -> ScanStatus:
         return "not_configured"
+
+
+def build_scanner(settings: Settings) -> MalwareScanner:
+    if settings.clamd_address:
+        from procurement.services.imports.clamd import ClamdScanner
+
+        return ClamdScanner(
+            settings.clamd_address,
+            connect_timeout=settings.clamd_connect_timeout_seconds,
+            scan_timeout=settings.clamd_scan_timeout_seconds,
+        )
+    return NotConfiguredScanner()
 
 
 def detect_csv_options(path: Path, encoding: str | None) -> ParseOptions:
