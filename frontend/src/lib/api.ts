@@ -1,0 +1,350 @@
+const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export interface PriceSpread {
+  product_id: string;
+  product_name: string;
+  currency: string;
+  supplier_count: number;
+  lowest: string;
+  highest: string;
+  spread_percent: string;
+}
+
+export interface ActivityItem {
+  id: string;
+  action: string;
+  entity_type: string;
+  entity_id: string | null;
+  actor_name: string | null;
+  summary: string;
+  created_at: string;
+}
+
+export interface Dashboard {
+  is_demo_environment: boolean;
+  total_requests: number;
+  awaiting_review: number;
+  pending_approvals: number;
+  supplier_candidates: number;
+  products: number;
+  price_spreads: PriceSpread[];
+  recent_activity: ActivityItem[];
+}
+
+export interface DevUser {
+  email: string;
+  display_name: string;
+  roles: string[];
+}
+
+async function request<T>(path: string, init: RequestInit, devUser?: string): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE}${path}`, {
+      ...init,
+      headers: { ...(init.headers ?? {}), ...(devUser ? { "X-Dev-User": devUser } : {}) },
+      cache: "no-store",
+    });
+  } catch {
+    throw new ApiError(0, "UNREACHABLE", "unreachable");
+  }
+  if (!response.ok) {
+    let code = "ERROR";
+    let message = response.statusText;
+    try {
+      const body = (await response.json()) as {
+        error?: { code?: string; message?: string };
+      };
+      code = body.error?.code ?? code;
+      message = body.error?.message ?? message;
+    } catch {
+      /* non-JSON error body */
+    }
+    throw new ApiError(response.status, code, message);
+  }
+  return (await response.json()) as T;
+}
+
+export function apiGet<T>(path: string, devUser?: string): Promise<T> {
+  return request<T>(path, {}, devUser);
+}
+
+export function apiPost<T>(path: string, body: unknown, devUser: string): Promise<T> {
+  return request<T>(
+    path,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    },
+    devUser,
+  );
+}
+
+export function apiUpload<T>(path: string, form: FormData, devUser: string): Promise<T> {
+  return request<T>(path, { method: "POST", body: form }, devUser);
+}
+
+export interface Issue {
+  code: string;
+  message: string;
+  field: string | null;
+  severity: "error" | "warning";
+}
+
+export interface FieldSpec {
+  key: string;
+  label: string;
+  required: boolean;
+}
+
+export interface PreviewRow {
+  row: number;
+  sheet: string;
+  action: "create" | "match" | "same_product" | "duplicate_row" | "rejected";
+  values: Record<string, string | null>;
+  flags: string[];
+  candidates: string[];
+  issues: Issue[];
+}
+
+export interface ImportPreview {
+  file: {
+    name: string;
+    kind: string;
+    size_bytes: number;
+    sha256: string;
+    parser_name: string | null;
+    parser_version: string | null;
+    parse_status: string;
+  };
+  processing: { method: string; ocr_used: boolean; llm_used: boolean; malware_scan: string };
+  options: { encoding: string | null; delimiter: string | null };
+  file_errors: Issue[];
+  fields: FieldSpec[];
+  columns: string[];
+  mapping: Record<string, string>;
+  ambiguous: Record<string, string[]>;
+  unmapped_columns: string[];
+  counts: Record<string, number>;
+  issue_counts: Record<string, number>;
+  rows: PreviewRow[];
+  rows_truncated: boolean;
+  preview_sha256: string | null;
+  can_confirm: boolean;
+  requires_acknowledgement: boolean;
+}
+
+export interface ImportJob {
+  id: string;
+  status: "preview" | "confirmed" | "cancelled" | "failed";
+  filename: string;
+  created_at: string;
+  confirmed_at: string | null;
+  duplicate_of_confirmed_import: boolean;
+  preview: ImportPreview;
+  summary: Record<string, number>;
+}
+
+export interface ImportListItem {
+  id: string;
+  status: string;
+  filename: string;
+  kind: string;
+  created_at: string;
+  rows_total: number;
+  summary: Record<string, number>;
+}
+
+export interface PriceRange {
+  currency: string;
+  lowest: string;
+  highest: string;
+  quotes: number;
+}
+
+export interface Product {
+  id: string;
+  name: string;
+  description: string | null;
+  product_code: string | null;
+  manufacturer: string | null;
+  model: string | null;
+  category: string | null;
+  unit_of_measure: string | null;
+  needs_review: boolean;
+  review_codes: string[];
+  is_demo: boolean;
+  source_name: string | null;
+  updated_at: string;
+  supplier_count: number;
+  price_ranges: PriceRange[];
+}
+
+export interface ProductPage {
+  items: Product[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface ProductQuote {
+  id: string;
+  supplier_name: string;
+  supplier_status: string;
+  unit_price: string;
+  currency: string;
+  quantity: string | null;
+  unit_of_measure: string | null;
+  moq: string | null;
+  lead_time_days: number | null;
+  quoted_on: string | null;
+  source_name: string | null;
+  is_demo: boolean;
+}
+
+export interface ProductDetail {
+  product: Product;
+  aliases: string[];
+  suppliers: { supplier_id: string; name: string; status: string; country_code: string | null; is_demo: boolean }[];
+  quotes: ProductQuote[];
+  review_reasons: { code: string; candidate_products: string[] }[];
+  provenance: Record<string, unknown> | null;
+}
+
+export interface SearchIdentity {
+  query: string;
+  normalized_query: string;
+  product_code: string | null;
+  manufacturer: string | null;
+  model: string | null;
+  specification: string | null;
+  region: string | null;
+  currency: string | null;
+  catalog_product_id: string | null;
+  basis: "catalog product" | "typed input";
+}
+
+export interface InternalMatch {
+  product: Product;
+  reason: "exact product code" | "exact name" | "text match";
+}
+
+export interface HistoricalQuote {
+  product_id: string;
+  product_name: string;
+  quote: ProductQuote;
+}
+
+export interface CacheInfo {
+  search_id: string;
+  kind: "discovery" | "availability";
+  provider: string;
+  is_demo: boolean;
+  status: "completed" | "failed";
+  cache_status:
+    | "fetched"
+    | "refreshed"
+    | "hit_fresh"
+    | "failure_cooldown"
+    | "recent_refresh"
+    | "history";
+  retrieved_at: string;
+  refresh_after: string;
+  age_seconds: number;
+  fresh: boolean;
+  forced_refresh: boolean;
+  errors: { code: string; message: string }[];
+}
+
+export interface Availability {
+  state: "available" | "unavailable" | "unknown" | "stale";
+  label: string;
+  evidence: string | null;
+  checked_at: string | null;
+  valid_until: string | null;
+  is_demo: boolean;
+}
+
+export interface Candidate {
+  result_id: string;
+  supplier_name: string | null;
+  source_host: string;
+  source_url: string;
+  title: string | null;
+  snippet: string | null;
+  reported_price: string | null;
+  currency: string | null;
+  moq: string | null;
+  lead_time_days: number | null;
+  observed_at: string;
+  availability: Availability;
+  known_supplier: { id: string; name: string; status: string } | null;
+  uncertainty: string[];
+}
+
+export interface SearchResponse {
+  search_id: string | null;
+  identity: SearchIdentity;
+  internal_matches: InternalMatch[];
+  historical_quotes: HistoricalQuote[];
+  external: {
+    mode: "demo" | "live";
+    provider: string;
+    requested: boolean;
+    notice: string;
+    discovery: CacheInfo | null;
+    availability: CacheInfo | null;
+    candidates: Candidate[];
+  };
+  previous_runs: {
+    id: string;
+    retrieved_at: string;
+    status: string;
+    forced_refresh: boolean;
+    result_count: number;
+    provider: string;
+  }[];
+}
+
+export interface SearchRequestBody {
+  query?: string;
+  product_code?: string;
+  manufacturer?: string;
+  model?: string;
+  specification?: string;
+  region?: string;
+  currency?: string;
+  product_id?: string;
+  refresh?: boolean;
+  external?: boolean;
+}
+
+export interface HistoryItem {
+  id: string;
+  query: string;
+  normalized_query: string;
+  provider: string;
+  is_demo: boolean;
+  status: string;
+  retrieved_at: string;
+  refresh_after: string;
+  age_seconds: number;
+  fresh: boolean;
+  result_count: number;
+  source_hosts: string[];
+  forced_refresh: boolean;
+  error_codes: string[];
+  cache_key: string;
+  run_count_for_query: number;
+}

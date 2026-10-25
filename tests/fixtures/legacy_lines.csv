@@ -1,0 +1,7 @@
+Inquiry Ref,Line,Description,Qty,UoM,Target Price,Currency,Needed By,Supplier
+RFQ-1001,1,Hex bolt M8x40,1200,pcs,0.12,EUR,2026-03-01,Acme GmbH
+RFQ-1001,2,Washer M8,500,pcs,0.02,EUR,2026-03-01,Acme GmbH
+RFQ-1002,,Steel plate 5mm,10,PCS,"1.234,50",EUR,15/03/2026,Beta Metals
+RFQ-1002,,Copper wire 2mm,,m,3.5,EUR,2026-03-20,Beta Metals
+RFQ-1003,1,Gasket,5,pcs,2.10,,2026-04-01,Acme GmbH
+RFQ-1003,2,Seal ring,7,pcs,2.10,USD,03/04/2026,Gamma Ltd

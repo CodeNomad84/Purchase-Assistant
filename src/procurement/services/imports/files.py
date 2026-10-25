@@ -1,0 +1,196 @@
+"""Upload safety: private storage, size/type/content checks, scanner hook, CSV sniffing."""
+
+import hashlib
+import re
+import uuid
+import zipfile
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final, Literal, Protocol
+
+from procurement.core.errors import AppError, ErrorCode
+from procurement.legacy.models import FileKind, ParseOptions
+
+ALLOWED_SUFFIXES: Final = {".csv": FileKind.CSV, ".xlsx": FileKind.XLSX, ".pdf": FileKind.PDF}
+MEDIA_TYPES: Final = {
+    FileKind.CSV: "text/csv",
+    FileKind.XLSX: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    FileKind.PDF: "application/pdf",
+}
+ENCODINGS: Final = ("utf-8-sig", "utf-16", "cp1252", "latin-1")
+DELIMITERS: Final = (",", ";", "\t", "|")
+CHUNK: Final = 1 << 20
+SNIFF_BYTES: Final = 8192
+MAX_ZIP_ENTRIES: Final = 10_000
+MAX_ZIP_UNCOMPRESSED: Final = 250 * 1024 * 1024
+_UNSAFE_NAME = re.compile(r"[^\w.\- ()]+", re.UNICODE)
+
+
+def safe_display_name(filename: str) -> str:
+    """Label only (never used as a path): basename, no control/path characters, bounded."""
+    base = re.split(r"[\\/]", filename)[-1]
+    cleaned = _UNSAFE_NAME.sub("_", base).strip(" .") or "upload"
+    return cleaned[:200]
+
+
+def kind_for(filename: str) -> FileKind:
+    suffix = Path(filename).suffix.lower()
+    kind = ALLOWED_SUFFIXES.get(suffix)
+    if kind is None:
+        raise AppError(
+            ErrorCode.UNSUPPORTED_FILE_TYPE,
+            f"Unsupported file type '{suffix or 'none'}'. Upload CSV, XLSX or PDF.",
+        )
+    return kind
+
+
+@dataclass(frozen=True)
+class StoredFile:
+    uri: str
+    sha256: str
+    size_bytes: int
+
+
+class FileStorage(Protocol):
+    async def save(
+        self,
+        organization_id: uuid.UUID,
+        chunks: AsyncIterator[bytes],
+        kind: FileKind,
+        max_bytes: int,
+    ) -> tuple[StoredFile, Path]: ...
+
+    def path_for(self, uri: str) -> Path: ...
+
+    def discard(self, uri: str) -> None: ...
+
+
+class LocalFileStorage:
+    """Content-addressed files under a private root: ``<root>/<org>/<sha256>.<ext>``.
+
+    The root must not be served by any web server. Names derive only from the hash.
+    """
+
+    def __init__(self, root: Path) -> None:
+        self._root = root.resolve()
+
+    async def save(
+        self,
+        organization_id: uuid.UUID,
+        chunks: AsyncIterator[bytes],
+        kind: FileKind,
+        max_bytes: int,
+    ) -> tuple[StoredFile, Path]:
+        tmp_dir = self._root / "_incoming"
+        tmp_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        tmp = tmp_dir / uuid.uuid4().hex
+        digest = hashlib.sha256()
+        size = 0
+        try:
+            with tmp.open("wb") as handle:
+                async for chunk in chunks:
+                    size += len(chunk)
+                    if size > max_bytes:
+                        raise AppError(
+                            ErrorCode.FILE_TOO_LARGE,
+                            f"File exceeds the {max_bytes // (1024 * 1024)} MB limit.",
+                        )
+                    digest.update(chunk)
+                    handle.write(chunk)
+            if size == 0:
+                raise AppError(ErrorCode.FILE_CONTENT_MISMATCH, "The file is empty.")
+            validate_signature(tmp, kind)
+            sha = digest.hexdigest()
+            uri = f"{organization_id}/{sha}.{kind.value}"
+            final = self.path_for(uri)
+            final.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            if final.exists():
+                tmp.unlink()
+            else:
+                tmp.replace(final)
+            return StoredFile(uri, sha, size), final
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+
+    def path_for(self, uri: str) -> Path:
+        path = (self._root / uri).resolve()
+        if not path.is_relative_to(self._root):
+            raise AppError(ErrorCode.VALIDATION_FAILED, "Invalid storage reference.")
+        return path
+
+    def discard(self, uri: str) -> None:
+        self.path_for(uri).unlink(missing_ok=True)
+
+
+def validate_signature(path: Path, kind: FileKind) -> None:
+    """Reject files whose content does not match their extension; bound archive expansion."""
+    with path.open("rb") as handle:
+        head = handle.read(SNIFF_BYTES)
+    mismatch = AppError(
+        ErrorCode.FILE_CONTENT_MISMATCH,
+        f"The file content does not look like a valid {kind.value.upper()} file.",
+    )
+    if kind is FileKind.PDF:
+        if not head.startswith(b"%PDF-"):
+            raise mismatch
+    elif kind is FileKind.XLSX:
+        if not head.startswith(b"PK\x03\x04") or not zipfile.is_zipfile(path):
+            raise mismatch
+        with zipfile.ZipFile(path) as archive:
+            infos = archive.infolist()
+            names = {i.filename for i in infos}
+            if "[Content_Types].xml" not in names or "xl/workbook.xml" not in names:
+                raise mismatch
+            if (
+                len(infos) > MAX_ZIP_ENTRIES
+                or sum(i.file_size for i in infos) > MAX_ZIP_UNCOMPRESSED
+            ):
+                raise AppError(
+                    ErrorCode.FILE_CONTENT_MISMATCH,
+                    "The workbook expands to an unsafe size and was rejected.",
+                )
+    else:  # CSV: text only. UTF-16 BOMs are legitimate; otherwise NUL bytes mean binary.
+        if head.startswith((b"\xff\xfe", b"\xfe\xff")):
+            return
+        if b"\x00" in head or head.startswith((b"%PDF-", b"PK\x03\x04")):
+            raise mismatch
+
+
+ScanStatus = Literal["clean", "not_configured"]
+
+
+class MalwareScanner(Protocol):
+    name: str
+
+    def scan(self, path: Path) -> ScanStatus:
+        """Return ``clean``, or raise :class:`AppError` if the file is rejected."""
+        ...
+
+
+class NotConfiguredScanner:
+    """Honest default: no scanning happens, and the preview says so."""
+
+    name = "none"
+
+    def scan(self, path: Path) -> ScanStatus:
+        return "not_configured"
+
+
+def detect_csv_options(path: Path, encoding: str | None) -> ParseOptions:
+    """Encoding: explicit choice, else BOM-based, else UTF-8. Delimiter: most frequent candidate
+    in the header line. Both are shown to the user and recorded on the import job."""
+    if encoding is not None and encoding not in ENCODINGS:
+        raise AppError(ErrorCode.VALIDATION_FAILED, "Unsupported encoding.")
+    head = path.read_bytes()[:SNIFF_BYTES]
+    chosen = encoding or ("utf-16" if head.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig")
+    try:
+        first_line = next(
+            (ln for ln in head.decode(chosen, errors="ignore").splitlines() if ln.strip()), ""
+        )
+    except LookupError:
+        first_line = ""
+    counts = {d: first_line.count(d) for d in DELIMITERS}
+    best = max(DELIMITERS, key=lambda d: (counts[d], d == ","))
+    return ParseOptions(encoding=chosen, delimiter=best if counts[best] else ",")

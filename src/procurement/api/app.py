@@ -1,0 +1,108 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from procurement.api import catalog, health, imports, search, v1
+from procurement.api.limits import BodySizeLimitMiddleware
+from procurement.core.config import Settings, get_settings
+from procurement.core.errors import AppError, ErrorCode
+from procurement.core.logging import configure_logging
+from procurement.db.session import create_engine, create_sessionmaker
+from procurement.services.imports.files import LocalFileStorage, NotConfiguredScanner
+from procurement.services.search.providers.base import SearchProvider
+from procurement.services.search.providers.factory import build_provider
+
+_STATUS = {
+    ErrorCode.UNAUTHENTICATED: 401,
+    ErrorCode.FORBIDDEN: 403,
+    ErrorCode.AMBIGUOUS_ORGANIZATION: 409,
+    ErrorCode.NOT_FOUND: 404,
+    ErrorCode.FILE_TOO_LARGE: 413,
+    ErrorCode.UNSUPPORTED_FILE_TYPE: 415,
+    ErrorCode.FILE_CONTENT_MISMATCH: 422,
+    ErrorCode.IMPORT_MAPPING_INVALID: 422,
+    ErrorCode.VALIDATION_FAILED: 422,
+    ErrorCode.IMPORT_INVALID_STATE: 409,
+    ErrorCode.IMPORT_PREVIEW_STALE: 409,
+    ErrorCode.IMPORT_CONFLICT: 409,
+    ErrorCode.SEARCH_INVALID: 422,
+}
+
+
+def create_app(
+    settings: Settings | None = None,
+    engine: AsyncEngine | None = None,
+    search_provider: SearchProvider | None = None,
+) -> FastAPI:
+    settings = settings or get_settings()
+    configure_logging(settings.log_level, settings.log_json)
+    owns_engine = engine is None
+    db_engine = engine or create_engine(settings)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        yield
+        if owns_engine:
+            await db_engine.dispose()
+
+    app = FastAPI(title="Procurement Platform", lifespan=lifespan)
+    app.state.engine = db_engine
+    app.state.settings = settings
+    app.state.sessionmaker = create_sessionmaker(db_engine)
+    app.state.storage = LocalFileStorage(Path(settings.storage_dir))
+    app.state.scanner = NotConfiguredScanner()
+    app.state.search_provider = search_provider or build_provider(settings)
+    app.add_middleware(
+        BodySizeLimitMiddleware,
+        max_bytes=settings.max_upload_bytes,
+        path_prefix="/api/v1/imports",
+    )
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins,
+        allow_methods=["GET", "POST"],
+        allow_headers=["X-Dev-User", "Content-Type"],
+    )
+    app.include_router(health.router)
+    app.include_router(v1.router)
+    app.include_router(imports.router)
+    app.include_router(catalog.router)
+    app.include_router(search.router)
+
+    @app.exception_handler(AppError)
+    async def _app_error(_: Request, exc: AppError) -> JSONResponse:
+        status_code = _STATUS.get(exc.code, 400)
+        return JSONResponse(
+            status_code=status_code, content={"error": {"code": exc.code, "message": exc.message}}
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def _invalid_request(_: Request, exc: RequestValidationError) -> JSONResponse:
+        first = exc.errors()[0] if exc.errors() else {}
+        where = ".".join(str(p) for p in first.get("loc", ()) if p != "body")
+        message = str(first.get("msg", "Invalid request")).removeprefix("Value error, ")
+        return JSONResponse(
+            status_code=422,
+            content={
+                "error": {
+                    "code": ErrorCode.VALIDATION_FAILED,
+                    "message": f"{where}: {message}" if where else message,
+                }
+            },
+        )
+
+    @app.exception_handler(Exception)
+    async def _unhandled(_: Request, __: Exception) -> JSONResponse:
+        # Never leak internals; the stack trace is in the (redacted) server log.
+        return JSONResponse(
+            status_code=500,
+            content={"error": {"code": ErrorCode.INTERNAL_ERROR, "message": "Internal error"}},
+        )
+
+    return app

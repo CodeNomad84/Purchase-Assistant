@@ -1,0 +1,35 @@
+from enum import StrEnum
+
+
+class ErrorCode(StrEnum):
+    """Stable, client-visible error codes. Never rename a released value."""
+
+    DB_UNAVAILABLE = "DB_UNAVAILABLE"
+    NOT_FOUND = "NOT_FOUND"
+    VALIDATION_FAILED = "VALIDATION_FAILED"
+    INTERNAL_ERROR = "INTERNAL_ERROR"
+    IMPORT_BATCH_FAILED = "IMPORT_BATCH_FAILED"
+    IMPORT_INPUT_INVALID = "IMPORT_INPUT_INVALID"
+    ORGANIZATION_NOT_FOUND = "ORGANIZATION_NOT_FOUND"
+    RECONCILIATION_MISMATCH = "RECONCILIATION_MISMATCH"
+    UNAUTHENTICATED = "UNAUTHENTICATED"
+    FORBIDDEN = "FORBIDDEN"
+    AMBIGUOUS_ORGANIZATION = "AMBIGUOUS_ORGANIZATION"
+    FILE_TOO_LARGE = "FILE_TOO_LARGE"
+    UNSUPPORTED_FILE_TYPE = "UNSUPPORTED_FILE_TYPE"
+    FILE_CONTENT_MISMATCH = "FILE_CONTENT_MISMATCH"
+    IMPORT_INVALID_STATE = "IMPORT_INVALID_STATE"
+    IMPORT_PREVIEW_STALE = "IMPORT_PREVIEW_STALE"
+    IMPORT_MAPPING_INVALID = "IMPORT_MAPPING_INVALID"
+    IMPORT_CONFLICT = "IMPORT_CONFLICT"
+    SEARCH_INVALID = "SEARCH_INVALID"
+    SEARCH_NOT_CONFIGURED = "SEARCH_NOT_CONFIGURED"
+
+
+class AppError(Exception):
+    """Application error with a stable code and a message that is safe to show/log."""
+
+    def __init__(self, code: ErrorCode, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message

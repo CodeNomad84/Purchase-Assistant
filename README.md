@@ -1,0 +1,109 @@
+# AI Procurement Demo Platform
+
+Demonstration of an AI-assisted B2B procurement workflow: import product/quote files, search
+internal and external supplier data, compare offers deterministically, and route a request through
+category-manager approval. **All seeded data is fictional and labeled "DEMO".**
+
+Status: **Milestone 3** (dashboard, upload & import, product catalog, supplier discovery with
+persistent search cache, availability evidence, search history). Comparison and approval screens
+arrive in later milestones.
+
+## Prerequisites
+- Docker (PostgreSQL 16 + pgvector via `docker-compose.yml`)
+- Python 3.12+ and [uv](https://docs.astral.sh/uv/)
+- Node.js 20+ (`nvm install 20`)
+
+## First run
+```bash
+cp .env.example .env            # then edit the CHANGE_ME passwords (and keep URL/port consistent)
+uv sync                         # backend dependencies -> .venv
+make db                         # start PostgreSQL
+make migrate                    # create the schema
+make seed                       # load fictional demo data (safe to re-run)
+make api                        # API: http://localhost:8000  (interactive docs: /docs)
+```
+In a second terminal:
+```bash
+cd frontend && npm install && cd ..
+make web                        # UI: http://localhost:3000
+```
+Pick a demo user in the header (Category Manager / Buyer / Viewer).
+
+## Checks
+```bash
+make check                      # ruff + mypy --strict + pytest (real PostgreSQL)
+cd frontend && npm run lint && npm run typecheck && npm run build
+```
+
+## Architecture (modular monolith)
+- `src/procurement/models` SQLAlchemy 2.0 models; `migrations/` Alembic.
+- `src/procurement/services` business logic; routers in `api/` stay thin.
+- `src/procurement/seed` deterministic demo data (`python -m procurement.seed`).
+- `src/procurement/legacy` existing file-parsing/validation pipeline (reused in Milestone 2).
+- `frontend/` Next.js (App Router) + TypeScript + Tailwind; UI strings live in `src/lib/messages.ts`.
+
+Data model principle: a stable relational schema; uploaded spreadsheets are *mapped* into canonical
+entities, never turned into tables. Product identity, supplier offers/quotes, and availability
+observations are separate tables.
+
+## Dashboard definitions
+- **Awaiting review**: requests in `pending_review` or `clarification_requested`.
+- **Pending approvals**: requests in `pending_review` (a decision is required now).
+- **Supplier candidates**: suppliers with status `candidate` (discovered, never auto-approved).
+- **Price differences**: for products with latest quotes from >= 2 suppliers *in the same
+  currency*: (highest - lowest) / lowest. Currencies are never converted or mixed.
+
+## Upload & import (Milestone 2)
+1. Upload a CSV, XLSX or text-based PDF on **Upload & import**. The file is stored privately under
+   `STORAGE_DIR` (named by its SHA-256, never web-served) and parsed deterministically.
+2. Review the **preview**: column mapping (editable), per-row result, validation errors, duplicates,
+   possible duplicates, new suppliers. **Nothing is written to the catalog yet.**
+3. **Confirm** (one database transaction; bound to the exact preview you saw) or **Cancel**.
+
+Rules: one row = one product, optionally with a supplier quotation (supplier + price + currency).
+Nothing is guessed: a missing product name, a price without a currency or supplier, ambiguous
+numbers/dates/currency symbols reject the row. Existing products are never overwritten - a safe
+match (same manufacturer + code, or same name with no codes) adds only an alias, supplier link or
+quotation; an uncertain match creates a new product flagged *needs review*. Suppliers created by an
+import are `pending_review`, never approved. Re-uploading the same file is detected by hash.
+
+Not performed in this demo (and the UI says so): OCR (scanned PDFs are reported as unreadable),
+LLM extraction, malware scanning (hook exists; default reports "not configured").
+RFQ / purchase-request import into inquiries remains the existing `legacy` CLI for now.
+
+## Supplier discovery & search cache (Milestone 3)
+`POST /api/v1/searches` searches the internal catalog and historical quotations, then (unless
+`external=false`) asks the configured provider for external supplier candidates.
+
+| Rule | Default |
+|---|---|
+| Supplier-discovery results are reused until | 24 h (`DISCOVERY_TTL_SECONDS`) |
+| Availability evidence is valid for | 15 min (`AVAILABILITY_TTL_SECONDS`), cached separately |
+| A failed provider call is not retried for | 60 s (`SEARCH_FAILURE_COOLDOWN_SECONDS`) |
+| Manual refresh | bypasses cache and cooldown (10 s double-click guard) |
+
+These are demo defaults, not freshness guarantees: a short TTL does not prove live stock.
+Every execution is kept as history. Viewing/reopening a search never calls a provider; opening a
+page never triggers a live request. Cache keys include code, manufacturer, model, specification,
+region, currency and provider, so different products (or demo vs live) never share an entry.
+
+**Providers** (`SEARCH_PROVIDER=auto|demo|tavily|serper`): with no key, `auto` uses the demo
+provider, whose FICTIONAL results are labeled "DEMO DATA" everywhere. Set `TAVILY_API_KEY` or
+`SERPER_API_KEY` in `.env` for live web search. A configured live provider that fails shows its
+error; it is never silently replaced by demo data. Live web-search results carry no structured
+price, stock or supplier identity, so the app shows "price not reported" and
+"Listing found; stock not verified" instead of guessing. The Tavily/Serper adapters are covered by
+contract tests against recorded-shape fixtures only; they have not been run against the live APIs.
+
+**Availability states**: *Available*/*Unavailable* only with an explicit evidence statement, its
+source URL and a timestamp inside the validity window; older evidence becomes *Stale*; anything
+else is *Unknown*. Listings, snippets and historical quotes are never treated as proof of stock.
+Search results are untrusted text: stored and shown as text, never executed or followed, and links
+to private/internal addresses are dropped.
+
+## NOT production-ready (replace before real deployment)
+- **Authentication** is a development stub: the `X-Dev-User` header names a seeded user with no
+  credential. Replace with OIDC/SAML; the app refuses `DEV_AUTH_ENABLED=true` in staging/production.
+- Authorization (role -> permission, organization from membership) is real and server-side.
+- Secrets come from `.env` only; use a secret manager in deployment.
+- No real supplier communication, purchase orders or payments exist in this demo.
