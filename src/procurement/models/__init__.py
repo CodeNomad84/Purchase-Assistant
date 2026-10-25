@@ -1,5 +1,6 @@
 """ORM models. Importing this package registers every table on ``Base.metadata``."""
 
+from procurement.models.auth import AuthLoginAttempt, AuthSession
 from procurement.models.catalog import (
     ExtractionRun,
     Inquiry,
@@ -33,6 +34,8 @@ from procurement.models.search import AvailabilityCheck, SearchCache, SearchCach
 __all__ = [
     "Approval",
     "AuditLog",
+    "AuthLoginAttempt",
+    "AuthSession",
     "AvailabilityCheck",
     "ExtractionRun",
     "HistoricalQuote",

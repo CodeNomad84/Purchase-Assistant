@@ -46,6 +46,8 @@ EXPECTED_TABLES = {
     "search_caches",
     "search_cache_results",
     "availability_checks",
+    "auth_sessions",
+    "auth_login_attempts",
     "alembic_version",
 }
 

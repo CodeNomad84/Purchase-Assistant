@@ -1,15 +1,23 @@
 """Request dependencies: database session and the authenticated principal.
 
-DEVELOPMENT AUTH: the caller names a seeded user in the ``X-Dev-User`` header. There is no
-credential, so this is only acceptable on a developer machine; ``Settings`` refuses to enable
-it in staging/production. Replace with a real identity provider (OIDC) before any deployment.
-The organization is always derived from the user's stored membership, never from the client.
+Authentication, strongest first:
+
+1. A server-side session established by the OIDC login flow (HttpOnly cookie). When a session
+   cookie is present it is the ONLY identity considered: an invalid or expired cookie is a 401 and
+   ``X-Dev-User`` is never consulted, so the dev header cannot override a verified identity.
+   State-changing requests additionally need the session's CSRF token (and a trusted Origin).
+2. DEVELOPMENT ONLY: ``X-Dev-User`` naming a seeded user. ``Settings`` refuses to enable it in
+   staging/production or together with OIDC, and it is honoured only for loopback clients.
+
+The organization is always derived from live server-side membership (the session stores the
+user's *selection*, re-validated on every request), never from client-supplied data.
 """
 
+import hmac
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import Depends, Header, Request
 from sqlalchemy import select
@@ -18,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from procurement.core.config import Settings
 from procurement.core.errors import AppError, ErrorCode
 from procurement.models import (
+    AuthSession,
     Organization,
     Permission,
     Role,
@@ -25,8 +34,13 @@ from procurement.models import (
     User,
     UserRoleAssignment,
 )
+from procurement.models.enums import OrganizationStatus
+from procurement.services.auth.sessions import cookie_name, load_session
 
 DEV_USER_HEADER = "X-Dev-User"
+CSRF_HEADER = "X-CSRF-Token"
+SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "testclient"})
 
 
 @dataclass(frozen=True)
@@ -38,6 +52,7 @@ class Principal:
     organization_name: str
     roles: frozenset[str]
     permissions: frozenset[str]
+    auth_mode: Literal["session", "development"] = "development"
 
     def require(self, permission: str) -> None:
         if permission not in self.permissions:
@@ -53,24 +68,18 @@ async def get_session(request: Request) -> AsyncIterator[AsyncSession]:
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
 
 
-async def get_principal(
-    request: Request,
-    session: SessionDep,
-    x_dev_user: Annotated[str | None, Header()] = None,
-) -> Principal:
-    settings: Settings = request.app.state.settings
-    if not settings.dev_auth_enabled:
-        raise AppError(ErrorCode.UNAUTHENTICATED, "No authentication mechanism is configured")
-    if not x_dev_user:
-        raise AppError(ErrorCode.UNAUTHENTICATED, f"Missing {DEV_USER_HEADER} header")
-    user = (
-        await session.execute(
-            select(User).where(User.email == x_dev_user.strip().lower(), User.is_active)
-        )
-    ).scalar_one_or_none()
-    if user is None:
-        raise AppError(ErrorCode.UNAUTHENTICATED, "Unknown user")
+@dataclass(frozen=True)
+class Membership:
+    organization_id: uuid.UUID
+    organization_name: str
+    roles: frozenset[str]
+    permissions: frozenset[str]
 
+
+async def load_memberships(
+    session: AsyncSession, user_id: uuid.UUID
+) -> dict[uuid.UUID, Membership]:
+    """Live roles/permissions per organization. Organizations that are not active are excluded."""
     rows = (
         await session.execute(
             select(Organization.id, Organization.name, Role.name, Permission.code)
@@ -83,24 +92,109 @@ async def get_principal(
             )
             .outerjoin(RolePermission, RolePermission.role_id == Role.id)
             .outerjoin(Permission, Permission.id == RolePermission.permission_id)
-            .where(UserRoleAssignment.user_id == user.id)
+            .where(UserRoleAssignment.user_id == user_id)
+            .where(Organization.status == OrganizationStatus.ACTIVE)
         )
     ).all()
-    orgs = {(r[0], r[1]) for r in rows}
-    if not orgs:
-        raise AppError(ErrorCode.FORBIDDEN, "User has no organization membership")
-    if len(orgs) > 1:
-        raise AppError(ErrorCode.AMBIGUOUS_ORGANIZATION, "Organization selection not supported")
-    org_id, org_name = next(iter(orgs))
+    grouped: dict[uuid.UUID, tuple[str, set[str], set[str]]] = {}
+    for org_id, org_name, role, perm in rows:
+        _, roles, perms = grouped.setdefault(org_id, (org_name, set(), set()))
+        roles.add(role)
+        if perm is not None:
+            perms.add(perm)
+    return {
+        oid: Membership(oid, name, frozenset(r), frozenset(p))
+        for oid, (name, r, p) in grouped.items()
+    }
+
+
+def _principal(
+    user: User, member: Membership, mode: Literal["session", "development"]
+) -> Principal:
     return Principal(
         user_id=user.id,
         email=user.email,
         display_name=user.display_name,
-        organization_id=org_id,
-        organization_name=org_name,
-        roles=frozenset(r[2] for r in rows),
-        permissions=frozenset(r[3] for r in rows if r[3] is not None),
+        organization_id=member.organization_id,
+        organization_name=member.organization_name,
+        roles=member.roles,
+        permissions=member.permissions,
+        auth_mode=mode,
     )
+
+
+def _check_csrf(request: Request, settings: Settings, expected: str) -> None:
+    origin = request.headers.get("origin")
+    if origin is not None and origin not in settings.cors_origins:
+        raise AppError(ErrorCode.CSRF_FAILED, "Request origin is not allowed")
+    supplied = request.headers.get(CSRF_HEADER, "")
+    if not supplied or not hmac.compare_digest(supplied, expected):
+        raise AppError(ErrorCode.CSRF_FAILED, "Missing or invalid CSRF token")
+
+
+async def get_session_identity(
+    request: Request, session: AsyncSession, *, enforce_csrf: bool = True
+) -> tuple[User, AuthSession] | None:
+    """The verified (user, session) behind the cookie, ``None`` if there is no cookie.
+
+    A present-but-invalid cookie raises 401 rather than returning ``None`` (fail closed)."""
+    settings: Settings = request.app.state.settings
+    token = request.cookies.get(cookie_name(settings))
+    if not token:
+        return None
+    auth = await load_session(session, settings, token)
+    if auth is None:
+        raise AppError(ErrorCode.UNAUTHENTICATED, "Session expired or invalid")
+    user = (
+        await session.execute(select(User).where(User.id == auth.user_id, User.is_active))
+    ).scalar_one_or_none()
+    if user is None:
+        raise AppError(ErrorCode.UNAUTHENTICATED, "Session expired or invalid")
+    if enforce_csrf and request.method not in SAFE_METHODS:
+        _check_csrf(request, settings, auth.csrf_token)
+    return user, auth
+
+
+async def get_principal(
+    request: Request,
+    session: SessionDep,
+    x_dev_user: Annotated[str | None, Header()] = None,
+) -> Principal:
+    settings: Settings = request.app.state.settings
+    identity = await get_session_identity(request, session)
+    if identity is not None:
+        user, auth = identity
+        members = await load_memberships(session, user.id)
+        if not members:
+            raise AppError(ErrorCode.FORBIDDEN, "User has no organization membership")
+        if auth.organization_id is not None:
+            member = members.get(auth.organization_id)
+            if member is None:  # membership removed since selection
+                raise AppError(ErrorCode.FORBIDDEN, "No access to the selected organization")
+        elif len(members) == 1:
+            member = next(iter(members.values()))
+        else:
+            raise AppError(ErrorCode.AMBIGUOUS_ORGANIZATION, "Select an organization")
+        return _principal(user, member, "session")
+
+    if not settings.dev_auth_enabled:
+        raise AppError(ErrorCode.UNAUTHENTICATED, "Authentication required")
+    client = request.client.host if request.client else ""
+    if not x_dev_user or client not in LOOPBACK_HOSTS:
+        raise AppError(ErrorCode.UNAUTHENTICATED, "Authentication required")
+    dev_user = (
+        await session.execute(
+            select(User).where(User.email == x_dev_user.strip().lower(), User.is_active)
+        )
+    ).scalar_one_or_none()
+    if dev_user is None:
+        raise AppError(ErrorCode.UNAUTHENTICATED, "Unknown user")
+    members = await load_memberships(session, dev_user.id)
+    if not members:
+        raise AppError(ErrorCode.FORBIDDEN, "User has no organization membership")
+    if len(members) > 1:
+        raise AppError(ErrorCode.AMBIGUOUS_ORGANIZATION, "Organization selection not supported")
+    return _principal(dev_user, next(iter(members.values())), "development")
 
 
 PrincipalDep = Annotated[Principal, Depends(get_principal)]

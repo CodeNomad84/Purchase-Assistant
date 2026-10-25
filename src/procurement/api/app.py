@@ -2,18 +2,20 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import httpx
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from procurement.api import catalog, health, imports, organization, search, v1
+from procurement.api import auth, catalog, health, imports, organization, search, v1
 from procurement.api.limits import BodySizeLimitMiddleware
 from procurement.core.config import Settings, get_settings
 from procurement.core.errors import AppError, ErrorCode
 from procurement.core.logging import configure_logging
 from procurement.db.session import create_engine, create_sessionmaker
+from procurement.services.auth.oidc import OidcClient
 from procurement.services.imports.files import LocalFileStorage, NotConfiguredScanner
 from procurement.services.search.providers.base import SearchProvider
 from procurement.services.search.providers.factory import build_provider
@@ -35,6 +37,9 @@ _STATUS = {
     ErrorCode.SETTINGS_CONFLICT: 409,
     ErrorCode.INTERNAL_ERROR: 500,
     ErrorCode.CAPABILITY_DISABLED: 403,
+    ErrorCode.CSRF_FAILED: 403,
+    ErrorCode.AUTH_FAILED: 401,
+    ErrorCode.AUTH_NOT_CONFIGURED: 503,
 }
 
 
@@ -42,6 +47,7 @@ def create_app(
     settings: Settings | None = None,
     engine: AsyncEngine | None = None,
     search_provider: SearchProvider | None = None,
+    oidc_http: httpx.AsyncClient | None = None,
 ) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(settings.log_level, settings.log_json)
@@ -60,6 +66,7 @@ def create_app(
     app.state.sessionmaker = create_sessionmaker(db_engine)
     app.state.storage = LocalFileStorage(Path(settings.storage_dir))
     app.state.scanner = NotConfiguredScanner()
+    app.state.oidc = OidcClient(settings, oidc_http) if settings.oidc_configured else None
     app.state.search_provider = search_provider or build_provider(settings)
     app.add_middleware(
         BodySizeLimitMiddleware,
@@ -69,10 +76,12 @@ def create_app(
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
+        allow_credentials=True,  # session cookie; origins are an explicit list, never "*"
         allow_methods=["GET", "POST", "PUT"],
-        allow_headers=["X-Dev-User", "Content-Type"],
+        allow_headers=["X-Dev-User", "Content-Type", "X-CSRF-Token"],
     )
     app.include_router(health.router)
+    app.include_router(auth.router)
     app.include_router(v1.router)
     app.include_router(imports.router)
     app.include_router(catalog.router)

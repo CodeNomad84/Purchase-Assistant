@@ -98,7 +98,16 @@ def test_supplier_enum_includes_review_state_default() -> None:
     assert SupplierStatus.PENDING_REVIEW.value == "pending_review"
 
 
-GLOBAL_TABLES = {"organizations", "users", "permissions", "role_permissions"}
+# auth_* belong to a user (identity), not a tenant; auth_sessions.organization_id is only the
+# user's *selection*, re-validated against live membership on every request.
+GLOBAL_TABLES = {
+    "organizations",
+    "users",
+    "permissions",
+    "role_permissions",
+    "auth_sessions",
+    "auth_login_attempts",
+}
 
 
 def test_every_business_table_is_tenant_scoped_with_uuid_pk() -> None:

@@ -1,0 +1,54 @@
+import uuid
+from datetime import datetime
+
+from sqlalchemy import ForeignKey, Index, String, Text, UniqueConstraint
+from sqlalchemy.orm import Mapped, mapped_column
+
+from procurement.db.base import Base, created_at_col, uuid_pk
+
+
+class AuthSession(Base):
+    """Server-side application session. Only the SHA-256 of the opaque cookie token is stored.
+
+    No identity-provider tokens are persisted: the id_token is validated at login and discarded.
+    ``organization_id`` is the active organization, always re-checked against live membership.
+    """
+
+    __tablename__ = "auth_sessions"
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    token_hash: Mapped[str] = mapped_column(String(64))
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    organization_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE")
+    )
+    csrf_token: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = created_at_col()
+    last_seen_at: Mapped[datetime]
+    idle_expires_at: Mapped[datetime]
+    absolute_expires_at: Mapped[datetime]
+    revoked_at: Mapped[datetime | None]
+
+    __table_args__ = (
+        UniqueConstraint("token_hash"),
+        Index("ix_auth_sessions_user_id", "user_id"),
+    )
+
+
+class AuthLoginAttempt(Base):
+    """One in-flight authorization-code flow (state, nonce, PKCE verifier). Single use."""
+
+    __tablename__ = "auth_login_attempts"
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    state_hash: Mapped[str] = mapped_column(String(64))
+    nonce: Mapped[str] = mapped_column(String(64))
+    code_verifier: Mapped[str] = mapped_column(String(128))
+    return_to: Mapped[str] = mapped_column(Text, default="/")
+    created_at: Mapped[datetime] = created_at_col()
+    expires_at: Mapped[datetime]
+
+    __table_args__ = (
+        UniqueConstraint("state_hash"),
+        Index("ix_auth_login_attempts_expires_at", "expires_at"),
+    )

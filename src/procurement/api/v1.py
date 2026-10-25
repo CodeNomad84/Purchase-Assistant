@@ -44,7 +44,7 @@ async def me(principal: PrincipalDep) -> MeOut:
         organization_name=principal.organization_name,
         roles=sorted(principal.roles),
         permissions=sorted(principal.permissions),
-        auth_mode="development",
+        auth_mode=principal.auth_mode,
     )
 
 
