@@ -13,6 +13,7 @@ from procurement.api import (
     administration,
     auth,
     catalog,
+    comparison,
     health,
     imports,
     organization,
@@ -57,6 +58,11 @@ _STATUS = {
     ErrorCode.LAST_ADMIN: 409,
     ErrorCode.MEMBER_CONFLICT: 409,
     ErrorCode.ORGANIZATION_CONFLICT: 409,
+    ErrorCode.COMPARISON_CONFLICT: 409,
+    ErrorCode.NOT_RECOMMENDABLE: 409,
+    ErrorCode.APPROVAL_INVALID_STATE: 409,
+    ErrorCode.APPROVAL_NOT_ELIGIBLE: 403,
+    ErrorCode.DUPLICATE_DECISION: 409,
 }
 
 
@@ -107,6 +113,7 @@ def create_app(
     app.include_router(organization.router)
     app.include_router(administration.router)
     app.include_router(platform.router)
+    app.include_router(comparison.router)
 
     @app.exception_handler(AppError)
     async def _app_error(_: Request, exc: AppError) -> JSONResponse:

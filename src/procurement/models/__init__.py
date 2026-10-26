@@ -32,13 +32,27 @@ from procurement.models.platform import AuditLog, OutboxEvent, PlatformAuditEven
 from procurement.models.product import HistoricalQuote, Product, ProductAlias, SupplierProduct
 from procurement.models.review import ImportJob, InquiryApproval
 from procurement.models.search import AvailabilityCheck, SearchCache, SearchCacheResult
+from procurement.models.workflow import (
+    ApprovalPolicy,
+    ApprovalRequest,
+    ApprovalStep,
+    ApprovalStepDecision,
+    Comparison,
+    ComparisonEntry,
+)
 
 __all__ = [
     "Approval",
+    "ApprovalPolicy",
+    "ApprovalRequest",
+    "ApprovalStep",
+    "ApprovalStepDecision",
     "AuditLog",
     "AuthLoginAttempt",
     "AuthSession",
     "AvailabilityCheck",
+    "Comparison",
+    "ComparisonEntry",
     "ExtractionRun",
     "HistoricalQuote",
     "ImportJob",

@@ -51,6 +51,12 @@ EXPECTED_TABLES = {
     "organization_memberships",
     "platform_admins",
     "platform_audit_events",
+    "comparisons",
+    "comparison_entries",
+    "approval_policies",
+    "approval_requests",
+    "approval_steps",
+    "approval_step_decisions",
     "alembic_version",
 }
 
@@ -97,6 +103,7 @@ def test_upgrade_from_empty_database_creates_full_schema(admin_url: str) -> None
             "approvals",
             "inquiry_approvals",
             "platform_audit_events",
+            "approval_step_decisions",
         }
     finally:
         run_sync(_admin(admin_url, f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
