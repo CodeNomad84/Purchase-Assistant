@@ -44,10 +44,17 @@ test("Persian stays available and right-to-left", () => {
 });
 
 test("every UI message section keeps the same shape in English and Persian", () => {
-  for (const section of ["app", "nav", "upload", "catalog", "errors", "admin", "platform", "comparison", "review"]) {
+  for (const section of ["app", "nav", "upload", "catalog", "errors", "admin", "platform", "comparison", "review", "quotations"]) {
     // upload.issues / upload.flags are intentionally empty in English (server text is English).
     const strip = (o) => Object.fromEntries(Object.entries(o).filter(([k]) => k !== "issues" && k !== "flags"));
-    const [a, b] = section === "upload" ? [strip(fa.upload), strip(en.upload)] : [fa[section], en[section]];
+    // quotations.imp.issues: same convention (English falls back to the server's English text).
+    const noImpIssues = (q) => ({ ...q, imp: strip(q.imp) });
+    const [a, b] =
+      section === "upload"
+        ? [strip(fa.upload), strip(en.upload)]
+        : section === "quotations"
+          ? [noImpIssues(fa.quotations), noImpIssues(en.quotations)]
+          : [fa[section], en[section]];
     assert.deepEqual(shape(a), shape(b), `section ${section}`);
   }
   assert.deepEqual(Object.keys(fa.upload.counts), Object.keys(en.upload.counts));

@@ -49,6 +49,11 @@ export function ResultGroups({
           <Badge tone={STATUS_TONE[e.supplier_status] ?? "slate"}>
             {humanize(e.supplier_status)}
           </Badge>
+          {e.quotation_reference && (
+            <div className="text-xs text-slate-600" data-testid={`ref-${e.supplier_name}`}>
+              {m.reference}: {e.quotation_reference}
+            </div>
+          )}
           <div className="text-xs text-slate-500">
             {m.revision} {num(e.revision_number)}
           </div>

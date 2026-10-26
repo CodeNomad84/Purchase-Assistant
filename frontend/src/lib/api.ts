@@ -174,6 +174,22 @@ export interface Me {
   permissions: string[];
 }
 
+/** Downloads a file (e.g. the quotation import template) with the same credentials as JSON calls. */
+export async function apiGetBlob(path: string, devUser?: string): Promise<Blob> {
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE}${path}`, {
+      credentials: "include",
+      headers: devUser && devIdentityAllowed ? { "X-Dev-User": devUser } : {},
+      cache: "no-store",
+    });
+  } catch {
+    throw new ApiError(0, "UNREACHABLE", "unreachable");
+  }
+  if (!response.ok) throw new ApiError(response.status, "ERROR", response.statusText);
+  return response.blob();
+}
+
 export function apiUpload<T>(path: string, form: FormData, devUser: string): Promise<T> {
   return request<T>(path, { method: "POST", body: form }, devUser);
 }
@@ -507,10 +523,13 @@ export interface LinePrice {
   quantity: string;
   unit: string | null;
   unit_price: string | null;
+  quoted_quantity: string | null;
+  quoted_unit: string | null;
 }
 
 export interface EntryResult {
   quote_id: string;
+  quotation_reference: string | null;
   quote_revision_id: string;
   revision_number: number;
   supplier_id: string;
@@ -520,6 +539,7 @@ export interface EntryResult {
     currency: string;
     total_amount: string;
     lead_time_days: number | null;
+    quoted_on: string | null;
     valid_until: string | null;
     payment_terms: string | null;
   };
@@ -658,4 +678,144 @@ export interface ApprovalListItem {
   created_at: string;
   active_steps: string[];
   can_act: boolean;
+}
+
+// ---- Quotations -----------------------------------------------------------------------------
+export interface QuotationInquiryLine {
+  line_number: number;
+  description: string;
+  quantity: string;
+  unit: string | null;
+}
+
+export interface QuotationOptions {
+  inquiries: {
+    id: string;
+    reference: string;
+    title: string | null;
+    status: string;
+    lines: QuotationInquiryLine[];
+  }[];
+  suppliers: { id: string; name: string; status: string; eligible: boolean }[];
+}
+
+export interface QuotationListItem {
+  id: string;
+  inquiry_id: string;
+  inquiry_reference: string;
+  supplier_id: string;
+  supplier_name: string;
+  supplier_status: string;
+  quotation_reference: string | null;
+  status: string;
+  revision_count: number;
+  currency: string;
+  total_amount: string;
+  valid_until: string | null;
+  is_expired: boolean;
+  updated_at: string;
+}
+
+export interface QuotationLine {
+  line_number: number;
+  description: string;
+  requested_quantity: string;
+  requested_unit: string | null;
+  quantity: string;
+  unit: string | null;
+  unit_price: string;
+  line_total: string;
+  quantity_differs: boolean;
+  unit_differs: boolean;
+}
+
+export interface QuotationRevision {
+  id: string;
+  revision_number: number;
+  currency: string;
+  total_amount: string;
+  lead_time_days: number | null;
+  quoted_on: string | null;
+  valid_until: string | null;
+  payment_terms: string | null;
+  lines: QuotationLine[] | null;
+  lines_missing: number[];
+  is_expired: boolean;
+  revision_reason: string | null;
+  source_kind: string;
+  source_document_id: string | null;
+  created_at: string;
+}
+
+export interface Quotation {
+  id: string;
+  inquiry_id: string;
+  inquiry_reference: string;
+  supplier_id: string;
+  supplier_name: string;
+  supplier_status: string;
+  quotation_reference: string | null;
+  status: string;
+  revisions: QuotationRevision[];
+  warnings: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface QuotationImportGroup {
+  index: number;
+  inquiry_reference: string;
+  supplier_name: string;
+  quotation_reference: string;
+  action: "create" | "revise" | "unchanged" | "rejected";
+  status: "accepted" | "review" | "rejected" | "skipped";
+  currency: string | null;
+  total_amount: string | null;
+  previous_total: string | null;
+  previous_currency: string | null;
+  existing_revision: number | null;
+  line_count: number;
+  rows: number[];
+  issues: Issue[];
+}
+
+export interface QuotationImportRow {
+  row: number;
+  sheet: string;
+  group_index: number | null;
+  status: "accepted" | "review" | "rejected" | "skipped";
+  values: Record<string, string | null>;
+  issues: Issue[];
+}
+
+export interface QuotationImportPreview {
+  file: ImportPreview["file"];
+  processing: ImportPreview["processing"];
+  file_errors: Issue[];
+  fields: FieldSpec[];
+  columns: string[];
+  mapping: Record<string, string>;
+  ambiguous: Record<string, string[]>;
+  unmapped_columns: string[];
+  missing_required: string[];
+  counts: Record<string, number>;
+  groups: QuotationImportGroup[];
+  groups_truncated: boolean;
+  rows: QuotationImportRow[];
+  rows_truncated: boolean;
+  preview_sha256: string | null;
+  can_confirm: boolean;
+  requires_acknowledgement: boolean;
+  requires_revision_acknowledgement: boolean;
+}
+
+export interface QuotationImportJob {
+  id: string;
+  status: "preview" | "confirmed" | "cancelled" | "failed";
+  filename: string;
+  created_at: string;
+  confirmed_at: string | null;
+  duplicate_of_confirmed_import: boolean;
+  preview: QuotationImportPreview;
+  summary: Record<string, number>;
 }

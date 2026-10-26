@@ -16,6 +16,10 @@ const pages = [
   "comparison/[id]/page.tsx",
   "review/page.tsx",
   "review/[id]/page.tsx",
+  "quotations/page.tsx",
+  "quotations/new/page.tsx",
+  "quotations/[id]/page.tsx",
+  "quotations/import/page.tsx",
 ];
 const read = (p) => readFileSync(fileURLToPath(new URL(`../src/app/${p}`, import.meta.url)), "utf8");
 
