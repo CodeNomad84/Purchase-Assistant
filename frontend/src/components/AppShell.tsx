@@ -131,6 +131,12 @@ function Shell({ children }: { children: React.ReactNode }) {
     { href: "/catalog", label: m.nav.catalog, enabled: true },
     { href: "/discovery", label: m.nav.discovery, enabled: true },
     {
+      href: "/rfqs",
+      label: m.nav.rfqs,
+      enabled: true,
+      hidden: !permissions.includes("inquiry.read"),
+    },
+    {
       href: "/quotations",
       label: m.nav.quotations,
       enabled: true,

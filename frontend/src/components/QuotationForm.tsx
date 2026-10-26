@@ -25,6 +25,7 @@ export function QuotationForm({
   email,
   options,
   current,
+  initialInquiryId,
   onSaved,
   onConflict,
 }: {
@@ -32,6 +33,7 @@ export function QuotationForm({
   email: string;
   options: QuotationOptions;
   current?: Quotation;
+  initialInquiryId?: string;
   onSaved: (q: Quotation) => void;
   onConflict?: () => void;
 }) {
@@ -41,7 +43,10 @@ export function QuotationForm({
   const numberFormat = org?.settings.number_format ?? "locale";
   const latest = current?.revisions[current.revisions.length - 1];
 
-  const [inquiryId, setInquiryId] = useState(current?.inquiry_id ?? "");
+  const [inquiryId, setInquiryId] = useState(
+    current?.inquiry_id ??
+      (options.inquiries.some((i) => i.id === initialInquiryId) ? (initialInquiryId ?? "") : ""),
+  );
   const [supplierId, setSupplierId] = useState(current?.supplier_id ?? "");
   const [reference, setReference] = useState("");
   const [quotedOn, setQuotedOn] = useState(latest?.quoted_on ?? "");

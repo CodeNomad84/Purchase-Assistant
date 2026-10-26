@@ -84,7 +84,13 @@ export default function ComparisonDetailPage() {
           ← {m.title}
         </Link>
         <h1 className="mt-1 text-2xl font-semibold">
-          {cmp.inquiry_reference}
+          {permissions.includes("inquiry.read") ? (
+            <Link href={`/rfqs/${cmp.inquiry_id}`} className="underline" dir="ltr">
+              {cmp.inquiry_reference}
+            </Link>
+          ) : (
+            cmp.inquiry_reference
+          )}
           {cmp.title ? <span className="font-normal text-slate-600"> — {cmp.title}</span> : null}
         </h1>
         <p className="mt-1 text-sm text-slate-600">

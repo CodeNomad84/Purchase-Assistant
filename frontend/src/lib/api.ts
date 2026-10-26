@@ -819,3 +819,79 @@ export interface QuotationImportJob {
   preview: QuotationImportPreview;
   summary: Record<string, number>;
 }
+
+// ---- RFQs (purchase requests) -----------------------------------------------------------------
+export type RfqStatus =
+  | "draft"
+  | "imported"
+  | "open"
+  | "evaluation"
+  | "approval_pending"
+  | "approved"
+  | "rejected"
+  | "closed"
+  | "cancelled";
+
+export interface RfqLine {
+  line_number: number;
+  description: string;
+  specification: string | null;
+  quantity: string;
+  unit: string | null;
+  needed_by: string | null;
+}
+
+export interface RfqListItem {
+  id: string;
+  reference: string;
+  title: string | null;
+  status: RfqStatus;
+  requester_name: string | null;
+  line_count: number;
+  quote_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RfqPage {
+  items: RfqListItem[];
+  total: number;
+}
+
+export interface RfqEvent {
+  action: string;
+  actor_name: string | null;
+  from_status: string | null;
+  to_status: string | null;
+  trigger: string | null;
+  reason: string | null;
+  created_at: string;
+}
+
+export interface Rfq {
+  id: string;
+  reference: string;
+  title: string | null;
+  description: string | null;
+  status: RfqStatus;
+  version: number;
+  requester_id: string | null;
+  requester_name: string | null;
+  lines: RfqLine[];
+  quotes: {
+    id: string;
+    supplier_name: string;
+    quotation_reference: string | null;
+    status: string;
+    currency: string;
+    total_amount: string;
+    revision_count: number;
+  }[];
+  comparisons: { id: string; title: string | null; status: string; version: number; has_recommendation: boolean }[];
+  approvals: { id: string; comparison_id: string; status: string; created_at: string }[];
+  history: RfqEvent[];
+  can_edit: boolean;
+  allowed_actions: string[];
+  created_at: string;
+  updated_at: string;
+}

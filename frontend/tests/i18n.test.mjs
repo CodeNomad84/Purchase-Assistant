@@ -44,7 +44,7 @@ test("Persian stays available and right-to-left", () => {
 });
 
 test("every UI message section keeps the same shape in English and Persian", () => {
-  for (const section of ["app", "nav", "upload", "catalog", "errors", "admin", "platform", "comparison", "review", "quotations"]) {
+  for (const section of ["app", "nav", "upload", "catalog", "errors", "admin", "platform", "comparison", "review", "quotations", "rfqs"]) {
     // upload.issues / upload.flags are intentionally empty in English (server text is English).
     const strip = (o) => Object.fromEntries(Object.entries(o).filter(([k]) => k !== "issues" && k !== "flags"));
     // quotations.imp.issues: same convention (English falls back to the server's English text).

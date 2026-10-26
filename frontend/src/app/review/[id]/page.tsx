@@ -14,7 +14,7 @@ const input = "mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5"
 
 export default function ReviewDetailPage() {
   const { id } = useParams<{ id: string }>();
-  const { current } = useUser();
+  const { current, permissions } = useUser();
   const email = current?.email;
   const { t, locale, org } = useI18n();
   const m = t.review;
@@ -82,7 +82,13 @@ export default function ReviewDetailPage() {
           ← {m.back}
         </Link>
         <h1 className="mt-1 text-2xl font-semibold">
-          {req.inquiry_reference}{" "}
+          {permissions.includes("inquiry.read") && typeof req.payload.inquiry_id === "string" ? (
+            <Link href={`/rfqs/${req.payload.inquiry_id}`} className="underline" dir="ltr">
+              {req.inquiry_reference}
+            </Link>
+          ) : (
+            req.inquiry_reference
+          )}{" "}
           <Badge tone={tone}>{t.comparison.approvalStatus[req.status] ?? req.status}</Badge>
         </h1>
         <p className="mt-1 text-sm text-slate-600">

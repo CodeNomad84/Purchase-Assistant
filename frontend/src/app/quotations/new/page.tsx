@@ -18,6 +18,12 @@ export default function NewQuotationPage() {
   const router = useRouter();
   const [options, setOptions] = useState<QuotationOptions | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // /quotations/new?inquiry=<id> (from the RFQ page) preselects the request. Read after mount:
+  // useSearchParams would force a Suspense boundary around the whole page.
+  const [preselect, setPreselect] = useState<string | null>(null);
+  useEffect(() => {
+    setPreselect(new URLSearchParams(window.location.search).get("inquiry") ?? "");
+  }, []);
 
   useEffect(() => {
     if (!email) return;
@@ -30,7 +36,7 @@ export default function NewQuotationPage() {
     return <p role="alert" className="rounded border border-red-200 bg-red-50 p-3 text-sm">{t.errors.forbidden}</p>;
   }
   if (error) return <Alert title={m.loadFailed} message={error} />;
-  if (!options || !email) return <p role="status">{m.loading}</p>;
+  if (!options || !email || preselect === null) return <p role="status">{m.loading}</p>;
   return (
     <div className="space-y-6">
       <div>
@@ -47,6 +53,7 @@ export default function NewQuotationPage() {
           mode="create"
           email={email}
           options={options}
+          initialInquiryId={preselect || undefined}
           onSaved={(q) => router.push(`/quotations/${q.id}`)}
         />
       )}
