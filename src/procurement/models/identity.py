@@ -19,7 +19,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from procurement.db.base import Base, created_at_col, enum_type, updated_at_col, uuid_pk
-from procurement.models.enums import OrganizationStatus
+from procurement.models.enums import MembershipStatus, OrganizationStatus
 from procurement.schemas.organization_settings import default_settings_document
 
 INTERNATIONAL_SETTINGS_SQL = "'" + json.dumps(default_settings_document()) + "'::jsonb"
@@ -99,11 +99,20 @@ class Role(Base):
     )
     name: Mapped[str] = mapped_column(String(100))
     description: Mapped[str | None] = mapped_column(Text)
+    # Stable key of the catalogue template this role was created from (None for custom roles).
+    template_key: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = created_at_col()
 
     __table_args__ = (
         UniqueConstraint("organization_id", "name"),
         UniqueConstraint("organization_id", "id"),
+        Index(
+            "uq_roles_org_template_key",
+            "organization_id",
+            "template_key",
+            unique=True,
+            postgresql_where=text("template_key IS NOT NULL"),
+        ),
     )
 
 
@@ -118,6 +127,53 @@ class RolePermission(Base):
     )
 
     __table_args__ = (Index("ix_role_permissions_permission_id", "permission_id"),)
+
+
+class OrganizationMembership(Base):
+    """A user's standing in ONE organization, independent of which roles they hold.
+
+    ``job_title`` and ``department`` are descriptive only: they grant nothing. Permissions come
+    from role assignments; approval duties come from approval policies.
+    """
+
+    __tablename__ = "organization_memberships"
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("organizations.id", ondelete="RESTRICT")
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    status: Mapped[MembershipStatus] = mapped_column(
+        enum_type(MembershipStatus, "membership_status"), default=MembershipStatus.ACTIVE
+    )
+    job_title: Mapped[str | None] = mapped_column(String(200))
+    department: Mapped[str | None] = mapped_column(String(200))
+    invited_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT")
+    )
+    deactivated_at: Mapped[datetime | None]
+    deactivated_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT")
+    )
+    created_at: Mapped[datetime] = created_at_col()
+    updated_at: Mapped[datetime] = updated_at_col()
+
+    __table_args__ = (
+        UniqueConstraint("organization_id", "user_id"),
+        Index("ix_organization_memberships_user_id", "user_id"),
+    )
+
+
+class PlatformAdmin(Base):
+    """Platform-level operator. Entirely separate from tenant roles; created only by the audited
+    operator CLI, never through an API or an identity-provider claim."""
+
+    __tablename__ = "platform_admins"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT"), primary_key=True
+    )
+    created_at: Mapped[datetime] = created_at_col()
 
 
 class UserRoleAssignment(Base):
@@ -145,6 +201,11 @@ class UserRoleAssignment(Base):
             ["organization_id", "role_id"],
             ["roles.organization_id", "roles.id"],
             ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "user_id"],
+            ["organization_memberships.organization_id", "organization_memberships.user_id"],
+            name="fk_ura_membership",
         ),
         UniqueConstraint("organization_id", "user_id", "role_id"),
         Index("ix_user_role_assignments_user_id", "user_id"),

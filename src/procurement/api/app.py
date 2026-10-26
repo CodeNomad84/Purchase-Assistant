@@ -9,7 +9,17 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from procurement.api import auth, catalog, health, imports, organization, search, v1
+from procurement.api import (
+    administration,
+    auth,
+    catalog,
+    health,
+    imports,
+    organization,
+    platform,
+    search,
+    v1,
+)
 from procurement.api.limits import BodySizeLimitMiddleware
 from procurement.api.security_headers import SecurityHeadersMiddleware
 from procurement.core.config import Settings, get_settings
@@ -43,6 +53,10 @@ _STATUS = {
     ErrorCode.MALWARE_SCAN_UNAVAILABLE: 503,
     ErrorCode.AUTH_FAILED: 401,
     ErrorCode.AUTH_NOT_CONFIGURED: 503,
+    ErrorCode.PRIVILEGE_ESCALATION: 403,
+    ErrorCode.LAST_ADMIN: 409,
+    ErrorCode.MEMBER_CONFLICT: 409,
+    ErrorCode.ORGANIZATION_CONFLICT: 409,
 }
 
 
@@ -91,6 +105,8 @@ def create_app(
     app.include_router(catalog.router)
     app.include_router(search.router)
     app.include_router(organization.router)
+    app.include_router(administration.router)
+    app.include_router(platform.router)
 
     @app.exception_handler(AppError)
     async def _app_error(_: Request, exc: AppError) -> JSONResponse:

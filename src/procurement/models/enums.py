@@ -6,6 +6,14 @@ class OrganizationStatus(StrEnum):
     SUSPENDED = "suspended"
 
 
+class MembershipStatus(StrEnum):
+    """Organization membership is separate from role assignments: deactivating a membership
+    suspends the user in ONE organization without touching their roles or global identity."""
+
+    ACTIVE = "active"
+    DEACTIVATED = "deactivated"
+
+
 class SupplierStatus(StrEnum):
     """Discovery or import never produces APPROVED; that requires an explicit approval workflow."""
 

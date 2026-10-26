@@ -23,12 +23,14 @@ from procurement.models import (
     AuthLoginAttempt,
     AuthSession,
     Organization,
+    OrganizationMembership,
     Permission,
     Role,
     RolePermission,
     User,
     UserRoleAssignment,
 )
+from procurement.models.enums import MembershipStatus
 from procurement.seed.run import seed
 from tests.support.oidc_provider import OidcTestProvider, make_key
 
@@ -428,13 +430,28 @@ async def test_membership_removed_after_login_loses_access(env: Env) -> None:
     await env.login(sub_of(BUYER))
     async with env.sm() as session, session.begin():
         user = (await session.execute(select(User).where(User.email == BUYER))).scalar_one()
+        await session.execute(
+            update(OrganizationMembership)
+            .where(OrganizationMembership.user_id == user.id)
+            .values(status=MembershipStatus.DEACTIVATED)
+        )
+    assert (await env.client.get("/api/v1/me")).status_code == 403
+
+
+async def test_removing_every_role_keeps_membership_but_grants_nothing(env: Env) -> None:
+    """Membership and role assignment are separate: no roles = a member with no permissions."""
+    await env.login(sub_of(BUYER))
+    async with env.sm() as session, session.begin():
+        user = (await session.execute(select(User).where(User.email == BUYER))).scalar_one()
         for a in (
             await session.execute(
                 select(UserRoleAssignment).where(UserRoleAssignment.user_id == user.id)
             )
         ).scalars():
             await session.delete(a)
-    assert (await env.client.get("/api/v1/me")).status_code == 403
+    me = await env.client.get("/api/v1/me")
+    assert me.status_code == 200 and me.json()["permissions"] == []
+    assert (await env.client.get("/api/v1/products")).status_code == 403
 
 
 async def test_suspended_organization_denies_access(env: Env) -> None:

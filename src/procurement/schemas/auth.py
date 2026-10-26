@@ -28,6 +28,7 @@ class AuthSessionOut(_Out):
     login_available: bool
     dev_auth_enabled: bool
     user: SessionUser | None = None
+    is_platform_admin: bool = False
     organization: OrganizationChoice | None = None
     organizations: list[OrganizationChoice] = []
     needs_organization: bool = False

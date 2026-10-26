@@ -64,3 +64,22 @@ class AuditLog(Base):
         Index("ix_audit_logs_org_created_at", "organization_id", "created_at"),
         Index("ix_audit_logs_org_entity", "organization_id", "entity_type", "entity_id"),
     )
+
+
+class PlatformAuditEvent(Base):
+    """Append-only record of platform-level actions that have no single tenant (e.g. granting
+    platform administrator). Tenant-affecting actions also go to that tenant's audit log."""
+
+    __tablename__ = "platform_audit_events"
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    actor_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT")
+    )
+    action: Mapped[str] = mapped_column(String(100))
+    target_type: Mapped[str] = mapped_column(String(64))
+    target_id: Mapped[uuid.UUID | None]
+    details: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default="{}")
+    created_at: Mapped[datetime] = created_at_col()
+
+    __table_args__ = (Index("ix_platform_audit_events_created_at", "created_at"),)

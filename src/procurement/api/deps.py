@@ -28,13 +28,15 @@ from procurement.core.errors import AppError, ErrorCode
 from procurement.models import (
     AuthSession,
     Organization,
+    OrganizationMembership,
     Permission,
+    PlatformAdmin,
     Role,
     RolePermission,
     User,
     UserRoleAssignment,
 )
-from procurement.models.enums import OrganizationStatus
+from procurement.models.enums import MembershipStatus, OrganizationStatus
 from procurement.services.auth.sessions import cookie_name, load_session
 
 DEV_USER_HEADER = "X-Dev-User"
@@ -79,27 +81,37 @@ class Membership:
 async def load_memberships(
     session: AsyncSession, user_id: uuid.UUID
 ) -> dict[uuid.UUID, Membership]:
-    """Live roles/permissions per organization. Organizations that are not active are excluded."""
+    """Live roles/permissions per organization.
+
+    Only ACTIVE memberships in ACTIVE organizations count; a member with no roles is still a
+    member (with no permissions)."""
     rows = (
         await session.execute(
             select(Organization.id, Organization.name, Role.name, Permission.code)
-            .select_from(UserRoleAssignment)
-            .join(Organization, Organization.id == UserRoleAssignment.organization_id)
-            .join(
+            .select_from(OrganizationMembership)
+            .join(Organization, Organization.id == OrganizationMembership.organization_id)
+            .outerjoin(
+                UserRoleAssignment,
+                (UserRoleAssignment.organization_id == OrganizationMembership.organization_id)
+                & (UserRoleAssignment.user_id == OrganizationMembership.user_id),
+            )
+            .outerjoin(
                 Role,
                 (Role.organization_id == UserRoleAssignment.organization_id)
                 & (Role.id == UserRoleAssignment.role_id),
             )
             .outerjoin(RolePermission, RolePermission.role_id == Role.id)
             .outerjoin(Permission, Permission.id == RolePermission.permission_id)
-            .where(UserRoleAssignment.user_id == user_id)
+            .where(OrganizationMembership.user_id == user_id)
+            .where(OrganizationMembership.status == MembershipStatus.ACTIVE)
             .where(Organization.status == OrganizationStatus.ACTIVE)
         )
     ).all()
     grouped: dict[uuid.UUID, tuple[str, set[str], set[str]]] = {}
     for org_id, org_name, role, perm in rows:
         _, roles, perms = grouped.setdefault(org_id, (org_name, set(), set()))
-        roles.add(role)
+        if role is not None:
+            roles.add(role)
         if perm is not None:
             perms.add(perm)
     return {
@@ -198,3 +210,45 @@ async def get_principal(
 
 
 PrincipalDep = Annotated[Principal, Depends(get_principal)]
+
+
+@dataclass(frozen=True)
+class PlatformActor:
+    user_id: uuid.UUID
+    email: str
+    display_name: str
+
+
+async def get_platform_admin(
+    request: Request,
+    session: SessionDep,
+    x_dev_user: Annotated[str | None, Header()] = None,
+) -> PlatformActor:
+    """Platform operator identity. Independent of organization membership and of tenant roles:
+    only a row in ``platform_admins`` qualifies. It grants no access to tenant commercial data
+    (those routes depend on ``get_principal``, which needs an organization membership)."""
+    settings: Settings = request.app.state.settings
+    user: User | None
+    identity = await get_session_identity(request, session)
+    if identity is not None:
+        user = identity[0]
+    else:
+        client = request.client.host if request.client else ""
+        if not settings.dev_auth_enabled or not x_dev_user or client not in LOOPBACK_HOSTS:
+            raise AppError(ErrorCode.UNAUTHENTICATED, "Authentication required")
+        user = (
+            await session.execute(
+                select(User).where(User.email == x_dev_user.strip().lower(), User.is_active)
+            )
+        ).scalar_one_or_none()
+        if user is None:
+            raise AppError(ErrorCode.UNAUTHENTICATED, "Unknown user")
+    is_admin = (
+        await session.execute(select(PlatformAdmin.user_id).where(PlatformAdmin.user_id == user.id))
+    ).scalar_one_or_none()
+    if is_admin is None:
+        raise AppError(ErrorCode.FORBIDDEN, "Platform administrator access required")
+    return PlatformActor(user.id, user.email, user.display_name)
+
+
+PlatformAdminDep = Annotated[PlatformActor, Depends(get_platform_admin)]

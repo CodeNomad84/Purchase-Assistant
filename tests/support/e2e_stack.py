@@ -30,7 +30,9 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from procurement.models import (
     Organization,
+    OrganizationMembership,
     Permission,
+    PlatformAdmin,
     Role,
     RolePermission,
     User,
@@ -46,6 +48,9 @@ USERS = [
     "admin@other.example",  # second tenant
     "multi@demo.example",  # member of both tenants
     "stranger@nowhere.example",  # not provisioned
+    "admin@demo.example",  # demo Organization Admin
+    "platform@ops.example",  # platform administrator, member of no organization
+    "newhire@demo.example",  # invited by the browser suite
 ]
 
 
@@ -84,9 +89,21 @@ async def prepare(admin_url: str, name: str) -> str:
         for rp in perms:
             s.add(RolePermission(role_id=other_role.id, permission_id=rp.permission_id))
         _ = Permission  # permission catalogue already seeded
+        ops = User(email="platform@ops.example", display_name="Platform Ops")
+        s.add(ops)
+        await s.flush()
+        s.add(PlatformAdmin(user_id=ops.id))
         admin = User(email="admin@other.example", display_name="Other Admin")
         multi = User(email="multi@demo.example", display_name="Multi Tenant User")
         s.add_all([admin, multi])
+        await s.flush()
+        s.add_all(
+            [
+                OrganizationMembership(organization_id=other.id, user_id=admin.id),
+                OrganizationMembership(organization_id=demo.id, user_id=multi.id),
+                OrganizationMembership(organization_id=other.id, user_id=multi.id),
+            ]
+        )
         await s.flush()
         s.add_all(
             [

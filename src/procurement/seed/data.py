@@ -7,22 +7,26 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal as D
 
+from procurement.services.administration.catalogue import PERMISSIONS as CATALOGUE_PERMISSIONS
+
 ORG_NAME = "Northwind Industrial Supply (DEMO)"
 ORG_SLUG = "demo-northwind"
 
+# The catalogue lives in services/administration/catalogue.py; the demo roles below are the older
+# demo-specific bundles and deliberately carry NO administration permissions (the demo
+# administrator uses the predefined Organization Admin role).
 PERMISSIONS = {
-    "catalog.read": "View products, suppliers, quotes and the dashboard",
-    "catalog.import": "Upload and confirm product/quote imports",
-    "search.run": "Run and refresh product/supplier searches",
-    "inquiry.read": "View procurement requests and comparisons",
-    "inquiry.approve": "Approve, reject or request clarification on a request",
-    "organization.configure": "Change organization settings (operating profile, language, currency)",
+    code: desc
+    for code, desc in CATALOGUE_PERMISSIONS.items()
+    if not code.startswith("organization.members") and code != "organization.roles.assign"
 }
+_WORKFLOW = ["comparison.read", "comparison.manage", "approval.submit"]
 ROLES = {
     "category_manager": list(PERMISSIONS),
-    "buyer": ["catalog.read", "catalog.import", "search.run", "inquiry.read"],
-    "viewer": ["catalog.read", "inquiry.read"],
+    "buyer": ["catalog.read", "catalog.import", "search.run", "inquiry.read", *_WORKFLOW],
+    "viewer": ["catalog.read", "inquiry.read", "comparison.read"],
 }
+ADMIN_USER = ("admin@demo.example", "Alex Admin (Organization Admin)")
 USERS = [  # email, display name, role
     ("maria.keller@demo.example", "Maria Keller (Category Manager)", "category_manager"),
     ("omar.haddad@demo.example", "Omar Haddad (Buyer)", "buyer"),

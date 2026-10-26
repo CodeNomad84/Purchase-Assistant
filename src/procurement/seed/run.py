@@ -29,6 +29,7 @@ from procurement.models import (
     InquiryApproval,
     LineItem,
     Organization,
+    OrganizationMembership,
     Permission,
     Product,
     Role,
@@ -52,6 +53,7 @@ from procurement.models.enums import (
     SupplierStatus,
 )
 from procurement.seed import data
+from procurement.services.administration.catalogue import ORG_ADMIN_KEY, sync_role_templates
 
 logger = logging.getLogger(__name__)
 NAMESPACE = uuid.UUID("6f1c2f0e-6a52-4a5c-9d67-0c3f5b2b9d11")
@@ -98,6 +100,43 @@ async def _top_up_permissions(session: AsyncSession, org_id: uuid.UUID) -> None:
     await session.flush()
 
 
+async def _seed_admin(session: AsyncSession, org_id: uuid.UUID) -> None:
+    """Demo Organization Admin (predefined role catalogue) so the admin UI is demonstrable."""
+    roles = await sync_role_templates(session, org_id)
+    admin_role = next(r for r in roles if r.template_key == ORG_ADMIN_KEY)
+    email, name = data.ADMIN_USER
+    user = (await session.execute(select(User).where(User.email == email))).scalar_one_or_none()
+    if user is None:
+        user = User(id=sid("user", email), email=email, display_name=name)
+        session.add(user)
+        await session.flush()
+    has_membership = (
+        await session.execute(
+            select(OrganizationMembership.id).where(
+                OrganizationMembership.organization_id == org_id,
+                OrganizationMembership.user_id == user.id,
+            )
+        )
+    ).first()
+    if has_membership is None:
+        session.add(OrganizationMembership(organization_id=org_id, user_id=user.id))
+        await session.flush()
+    has_role = (
+        await session.execute(
+            select(UserRoleAssignment.id).where(
+                UserRoleAssignment.organization_id == org_id,
+                UserRoleAssignment.user_id == user.id,
+                UserRoleAssignment.role_id == admin_role.id,
+            )
+        )
+    ).first()
+    if has_role is None:
+        session.add(
+            UserRoleAssignment(organization_id=org_id, user_id=user.id, role_id=admin_role.id)
+        )
+        await session.flush()
+
+
 async def seed(session: AsyncSession) -> bool:
     """Returns False when already seeded. Caller owns the transaction."""
     exists = (
@@ -105,6 +144,7 @@ async def seed(session: AsyncSession) -> bool:
     ).first()
     if exists:
         await _top_up_permissions(session, exists[0])
+        await _seed_admin(session, exists[0])
         return False
     now = utcnow()
     org_id = sid("org")
@@ -139,11 +179,15 @@ async def seed(session: AsyncSession) -> bool:
             user_ids[role] = user.id
     await session.flush()
     for _, _, role in data.USERS:
+        session.add(OrganizationMembership(organization_id=org_id, user_id=user_ids[role]))
+    await session.flush()
+    for _, _, role in data.USERS:
         session.add(
             UserRoleAssignment(
                 organization_id=org_id, user_id=user_ids[role], role_id=role_ids[role]
             )
         )
+    await _seed_admin(session, org_id)
 
     doc_id = sid("document", "demo-seed")
     session.add(

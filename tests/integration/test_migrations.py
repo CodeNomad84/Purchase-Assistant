@@ -48,6 +48,9 @@ EXPECTED_TABLES = {
     "availability_checks",
     "auth_sessions",
     "auth_login_attempts",
+    "organization_memberships",
+    "platform_admins",
+    "platform_audit_events",
     "alembic_version",
 }
 
@@ -93,6 +96,7 @@ def test_upgrade_from_empty_database_creates_full_schema(admin_url: str) -> None
             "purchase_order_revisions",
             "approvals",
             "inquiry_approvals",
+            "platform_audit_events",
         }
     finally:
         run_sync(_admin(admin_url, f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
@@ -217,5 +221,87 @@ def test_organization_settings_migration_backfills_and_round_trips(admin_url: st
         migrate(url)
         tables, diffs, *_ = run_sync(_inspect(url))
         assert tables == EXPECTED_TABLES and diffs == []
+    finally:
+        run_sync(_admin(admin_url, f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
+
+
+def test_membership_migration_backfills_existing_assignments_and_round_trips(
+    admin_url: str,
+) -> None:
+    """0005 -> 0006: every existing role assignment gets exactly one ACTIVE membership; nothing
+    existing is changed or lost; the downgrade restores the 0005 shape and re-upgrade works."""
+    name = f"mig_{secrets.token_hex(6)}"
+    url = _with_database(admin_url, name)
+    run_sync(_admin(admin_url, f'CREATE DATABASE "{name}"'))
+    plain = url.replace("+asyncpg", "")
+    try:
+        migrate(url, "0005")
+
+        async def seed_legacy() -> None:
+            conn = await asyncpg.connect(plain)
+            try:
+                org = await conn.fetchval(
+                    "INSERT INTO organizations (name, slug, status) "
+                    "VALUES ('Legacy', 'legacy', 'active') RETURNING id"
+                )
+                user = await conn.fetchval(
+                    "INSERT INTO users (email, display_name) VALUES ('a@b.example', 'A') RETURNING id"
+                )
+                for role_name in ("r1", "r2"):  # two roles, ONE membership expected
+                    role = await conn.fetchval(
+                        "INSERT INTO roles (organization_id, name) VALUES ($1, $2) RETURNING id",
+                        org,
+                        role_name,
+                    )
+                    await conn.execute(
+                        "INSERT INTO user_role_assignments (organization_id, user_id, role_id) "
+                        "VALUES ($1, $2, $3)",
+                        org,
+                        user,
+                        role,
+                    )
+            finally:
+                await conn.close()
+
+        run_sync(seed_legacy())
+        migrate(url, "head")
+
+        async def read() -> tuple[list[str], int, int]:
+            conn = await asyncpg.connect(plain)
+            try:
+                statuses = [
+                    r["status"]
+                    for r in await conn.fetch("SELECT status FROM organization_memberships")
+                ]
+                assignments = await conn.fetchval("SELECT count(*) FROM user_role_assignments")
+                template_keys = await conn.fetchval(
+                    "SELECT count(*) FROM roles WHERE template_key IS NOT NULL"
+                )
+                return statuses, assignments, template_keys
+            finally:
+                await conn.close()
+
+        assert run_sync(read()) == (["active"], 2, 0)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(command.downgrade, alembic_config(url), "0005").result()
+
+        async def after_downgrade() -> tuple[set[str], int]:
+            conn = await asyncpg.connect(plain)
+            try:
+                tables = {
+                    r["tablename"]
+                    for r in await conn.fetch(
+                        "SELECT tablename FROM pg_tables WHERE schemaname='public'"
+                    )
+                }
+                return tables, await conn.fetchval("SELECT count(*) FROM user_role_assignments")
+            finally:
+                await conn.close()
+
+        tables, assignments = run_sync(after_downgrade())
+        assert not tables & {"organization_memberships", "platform_admins", "platform_audit_events"}
+        assert assignments == 2  # role assignments survive the downgrade
+        migrate(url, "head")
+        assert run_sync(read()) == (["active"], 2, 0)
     finally:
         run_sync(_admin(admin_url, f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))

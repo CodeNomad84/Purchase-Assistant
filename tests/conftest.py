@@ -20,6 +20,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from dotenv import dotenv_values
+from sqlalchemy import event, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -27,11 +28,37 @@ from sqlalchemy.ext.asyncio import (
     async_sessionmaker,
     create_async_engine,
 )
+from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
-from procurement.models import Organization, User
+from procurement.models import Organization, OrganizationMembership, User, UserRoleAssignment
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+@event.listens_for(Session, "before_flush")
+def _imply_membership_for_fixture_assignments(
+    session: Session, _ctx: object, _instances: object
+) -> None:
+    """TEST FIXTURES ONLY. Older fixtures insert a role assignment directly; the schema now needs
+    the organization membership first. Application code (seed, admin services) always creates the
+    membership explicitly, and tests/integration/test_administration.py asserts the FK itself."""
+    wanted = {
+        (a.organization_id, a.user_id) for a in session.new if isinstance(a, UserRoleAssignment)
+    }
+    wanted -= {
+        (m.organization_id, m.user_id) for m in session.new if isinstance(m, OrganizationMembership)
+    }
+    with session.no_autoflush:
+        for org_id, user_id in wanted:
+            exists = session.execute(
+                select(OrganizationMembership.id).where(
+                    OrganizationMembership.organization_id == org_id,
+                    OrganizationMembership.user_id == user_id,
+                )
+            ).first()
+            if exists is None:
+                session.add(OrganizationMembership(organization_id=org_id, user_id=user_id))
 
 
 def run_sync[T](coro: Coroutine[Any, Any, T]) -> T:

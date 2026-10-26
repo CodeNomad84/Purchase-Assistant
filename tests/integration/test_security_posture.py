@@ -11,7 +11,7 @@ from fastapi.routing import APIRoute
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from procurement.api.app import create_app
-from procurement.api.deps import get_principal
+from procurement.api.deps import get_platform_admin, get_principal
 from procurement.core.config import Settings
 from tests.integration.test_auth import API, Env, env, sub_of  # noqa: F401 - fixture reuse
 
@@ -33,7 +33,7 @@ def depends_on_principal(route: APIRoute) -> bool:
     stack = [route.dependant]
     while stack:
         dep = stack.pop()
-        if dep.call is get_principal:
+        if dep.call in (get_principal, get_platform_admin):
             return True
         stack.extend(dep.dependencies)
     return False

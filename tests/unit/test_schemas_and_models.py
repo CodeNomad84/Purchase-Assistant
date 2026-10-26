@@ -107,12 +107,14 @@ GLOBAL_TABLES = {
     "role_permissions",
     "auth_sessions",
     "auth_login_attempts",
+    "platform_admins",  # platform operators: independent of any tenant, keyed by user_id
+    "platform_audit_events",  # platform-level actions with no single tenant
 }
 
 
 def test_every_business_table_is_tenant_scoped_with_uuid_pk() -> None:
     for name, table in Base.metadata.tables.items():
-        if name == "role_permissions":
+        if name in ("role_permissions", "platform_admins"):
             continue
         assert table.c.id.type.__class__.__name__ == "Uuid", name
         if name in GLOBAL_TABLES:

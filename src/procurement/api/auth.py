@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from procurement.api.deps import SessionDep, get_session_identity, load_memberships
 from procurement.core.config import Settings
 from procurement.core.errors import AppError, ErrorCode
-from procurement.models import AuditLog, User
+from procurement.models import AuditLog, PlatformAdmin, User
 from procurement.schemas.auth import (
     AuthSessionOut,
     LogoutOut,
@@ -153,7 +153,7 @@ async def callback(
         claims = await client.validate_id_token(id_token, attempt.nonce)
         user = await _resolve_user(session, settings, claims)
         members = await load_memberships(session, user.id)
-        if not members:
+        if not members and not await _is_platform_admin(session, user.id):
             raise AuthFailure("no_membership")
         org_id = next(iter(members)) if len(members) == 1 else None
         token, row = await create_session(session, settings, user.id, org_id)
@@ -179,6 +179,12 @@ async def callback(
     )
     _set_cookie(response, settings, token)
     return response
+
+
+async def _is_platform_admin(session: AsyncSession, user_id: Any) -> bool:
+    return (
+        await session.execute(select(PlatformAdmin.user_id).where(PlatformAdmin.user_id == user_id))
+    ).scalar_one_or_none() is not None
 
 
 _ACCESS_REASONS = {"user_not_provisioned", "user_disabled", "no_membership", "email_not_verified"}
@@ -217,9 +223,10 @@ async def current_session(request: Request, session: SessionDep) -> AuthSessionO
         authenticated=True,
         auth_mode="session",
         user=SessionUser(email=user.email, display_name=user.display_name),
+        is_platform_admin=await _is_platform_admin(session, user.id),
         organization=active,
         organizations=choices,
-        needs_organization=active is None,
+        needs_organization=active is None and bool(choices),
         csrf_token=auth.csrf_token,
         expires_at=min(auth.idle_expires_at, auth.absolute_expires_at),
         **base,
