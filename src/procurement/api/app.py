@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from procurement.api import (
     administration,
+    approval,
     auth,
     catalog,
     comparison,
@@ -102,7 +103,7 @@ def create_app(
         allow_origins=settings.cors_origins,
         allow_credentials=True,  # session cookie; origins are an explicit list, never "*"
         allow_methods=["GET", "POST", "PUT"],
-        allow_headers=["X-Dev-User", "Content-Type", "X-CSRF-Token"],
+        allow_headers=["X-Dev-User", "Content-Type", "X-CSRF-Token", "Idempotency-Key"],
     )
     app.include_router(health.router)
     app.include_router(auth.router)
@@ -114,6 +115,7 @@ def create_app(
     app.include_router(administration.router)
     app.include_router(platform.router)
     app.include_router(comparison.router)
+    app.include_router(approval.router)
 
     @app.exception_handler(AppError)
     async def _app_error(_: Request, exc: AppError) -> JSONResponse:

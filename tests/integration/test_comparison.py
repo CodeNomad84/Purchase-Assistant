@@ -1,3 +1,4 @@
+# ruff: noqa: F811  (the `world` fixture is imported and used by name)
 """Comparison workflow against a real PostgreSQL database."""
 
 import asyncio
