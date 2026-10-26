@@ -437,3 +437,161 @@ def test_quotation_migration_keeps_existing_quotes_enforces_new_rules_and_round_
         assert tables == EXPECTED_TABLES and diffs == []
     finally:
         run_sync(_admin(admin_url, f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
+
+
+def test_rfq_lifecycle_migration_backfills_statuses_audits_them_and_round_trips(
+    admin_url: str,
+) -> None:
+    """0008 -> 0009 widens the status CHECK and derives each legacy request's state from the
+    comparison / approval records it already has (those records are not touched)."""
+    name = f"mig_{secrets.token_hex(6)}"
+    url = _with_database(admin_url, name)
+    run_sync(_admin(admin_url, f'CREATE DATABASE "{name}"'))
+    try:
+        migrate(url, "0008")
+
+        async def seed_legacy() -> dict[str, str]:
+            conn = await asyncpg.connect(url.replace("+asyncpg", ""))
+            try:
+                org = await conn.fetchval(
+                    "INSERT INTO organizations (name, slug, status) "
+                    "VALUES ('Legacy Org', 'legacy-org', 'active') RETURNING id"
+                )
+                user = await conn.fetchval(
+                    "INSERT INTO users (email, display_name) VALUES ('u@x.example', 'U') RETURNING id"
+                )
+                supplier = await conn.fetchval(
+                    "INSERT INTO suppliers (organization_id, name, normalized_name, status) "
+                    "VALUES ($1, 'Acme', 'acme', 'approved') RETURNING id",
+                    org,
+                )
+                ids: dict[str, str] = {}
+                scenarios = {
+                    "plain_draft": ("draft", None),
+                    "draft_with_quote": ("draft", "quote"),
+                    "open_untouched": ("open", None),
+                    "with_comparison": ("open", "comparison"),
+                    "pending": ("open", "pending"),
+                    "approved": ("open", "approved"),
+                    "rejected": ("imported", "rejected"),
+                    "closed_stays": ("closed", "approved"),
+                }
+                for ref, (status, extra) in scenarios.items():
+                    inquiry = await conn.fetchval(
+                        "INSERT INTO inquiries (organization_id, reference, status) "
+                        "VALUES ($1, $2, $3) RETURNING id",
+                        org,
+                        ref,
+                        status,
+                    )
+                    ids[ref] = str(inquiry)
+                    if extra is None:
+                        continue
+                    if extra == "quote":
+                        await conn.execute(
+                            "INSERT INTO quotes (organization_id, inquiry_id, supplier_id, status)"
+                            " VALUES ($1, $2, $3, 'received')",
+                            org,
+                            inquiry,
+                            supplier,
+                        )
+                        continue
+                    comparison = await conn.fetchval(
+                        "INSERT INTO comparisons (organization_id, inquiry_id, created_by_user_id, status, "
+                        "price_weight, lead_time_weight) VALUES ($1, $2, $3, 'draft', 100, 0) "
+                        "RETURNING id",
+                        org,
+                        inquiry,
+                        user,
+                    )
+                    if extra == "comparison":
+                        continue
+                    await conn.execute(
+                        "INSERT INTO approval_requests (organization_id, comparison_id, "
+                        "comparison_version, status, payload, payload_sha256, policy_version, "
+                        "block_self_approval, requested_by_user_id) "
+                        "VALUES ($1, $2, 1, $3, '{}', $4, 1, true, $5)",
+                        org,
+                        comparison,
+                        extra,
+                        "0" * 64,
+                        user,
+                    )
+                return ids
+            finally:
+                await conn.close()
+
+        ids = run_sync(seed_legacy())
+        migrate(url, "head")
+
+        async def read() -> tuple[dict[str, str], int, int, int, int]:
+            conn = await asyncpg.connect(url.replace("+asyncpg", ""))
+            try:
+                rows = await conn.fetch("SELECT reference, status FROM inquiries")
+                audits = await conn.fetchval(
+                    "SELECT count(*) FROM audit_logs WHERE action = 'rfq.status_backfilled'"
+                )
+                requests = await conn.fetchval("SELECT count(*) FROM approval_requests")
+                comparisons = await conn.fetchval("SELECT count(*) FROM comparisons")
+                try:
+                    await conn.execute(
+                        "UPDATE inquiries SET status = 'bogus' WHERE reference = 'plain_draft'"
+                    )
+                    bogus = 0
+                except asyncpg.CheckViolationError:
+                    bogus = 1
+                return (
+                    {r["reference"]: r["status"] for r in rows},
+                    audits,
+                    requests,
+                    comparisons,
+                    bogus,
+                )
+
+            finally:
+                await conn.close()
+
+        statuses, audits, requests, comparisons, bogus = run_sync(read())
+        assert statuses == {
+            "plain_draft": "draft",  # nothing to derive: stays a draft
+            "draft_with_quote": "open",  # it already held a quotation
+            "open_untouched": "open",
+            "with_comparison": "evaluation",
+            "pending": "approval_pending",
+            "approved": "approved",
+            "rejected": "rejected",
+            "closed_stays": "closed",  # never rewritten
+        }
+        assert audits == 5  # every changed row is audited
+        assert (requests, comparisons) == (4, 5)  # comparison/approval records untouched
+        assert bogus == 1 and ids  # the widened CHECK still rejects unknown states
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(command.downgrade, alembic_config(url), "0008").result()
+
+        async def after_downgrade() -> tuple[set[tuple[str, str]], set[str]]:
+            conn = await asyncpg.connect(url.replace("+asyncpg", ""))
+            try:
+                cols = {
+                    (r["table_name"], r["column_name"])
+                    for r in await conn.fetch(
+                        "SELECT table_name, column_name FROM information_schema.columns "
+                        "WHERE table_name IN ('inquiries', 'line_items')"
+                    )
+                }
+                states = {r["status"] for r in await conn.fetch("SELECT status FROM inquiries")}
+                return cols, states
+
+            finally:
+                await conn.close()
+
+        cols, states = run_sync(after_downgrade())
+        assert ("line_items", "specification") not in cols
+        assert ("inquiries", "description") not in cols
+        assert ("line_items", "description") in cols  # the pre-existing column is kept
+        assert states <= {"draft", "imported", "open", "closed", "cancelled"}
+        migrate(url)
+        tables, diffs, *_ = run_sync(_inspect(url))
+        assert tables == EXPECTED_TABLES and diffs == []
+    finally:
+        run_sync(_admin(admin_url, f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
