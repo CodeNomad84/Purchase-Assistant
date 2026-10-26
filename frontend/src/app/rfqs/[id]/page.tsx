@@ -287,7 +287,7 @@ export default function RfqDetailPage() {
                     </Link>
                     <span className="whitespace-nowrap">
                       {formatAmount(q.total_amount, locale, numberFormat)} {currencyLabel(q.currency, t)} ·{" "}
-                      {num(q.revision_count)} {d.revisions}
+                      {d.revisions}: {num(q.revision_count)}
                     </span>
                   </li>
                 ))}

@@ -534,7 +534,7 @@ export const messagesFa: Messages = {
       quotesNone: "هنوز پیشنهادی ثبت نشده است.",
       enterQuotation: "ثبت پیشنهاد",
       importQuotations: "ورود پیشنهادها از فایل",
-      revisions: "نسخه",
+      revisions: "نسخه‌ها",
       comparison: "مقایسه",
       comparisonNone: "هنوز مقایسه‌ای وجود ندارد.",
       startComparison: "شروع مقایسه",

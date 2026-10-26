@@ -18,6 +18,7 @@ const status = (page) => page.getByTestId("rfq-status").first().getAttribute("da
   const open = async (email, startPath, viewport = { width: 1280, height: 1000 }) => {
     const ctx = await b.newContext({ viewport, acceptDownloads: true });
     const page = await ctx.newPage();
+    page.on("dialog", (d) => void d.accept()); // the approve action asks for confirmation
     await signIn(page, email, startPath);
     return { ctx, page };
   };
@@ -31,6 +32,7 @@ const status = (page) => page.getByTestId("rfq-status").first().getAttribute("da
     const { page } = req;
     await page.getByRole("heading", { name: "Requests", exact: true }).waitFor({ timeout: 25000 });
     await check("1. an authorized requester sees Requests in the navigation and can start a new one", async () => {
+      await page.getByRole("navigation").first().getByRole("link", { name: "Requests" }).waitFor({ timeout: 15000 });
       const nav = await page.getByRole("navigation").first().innerText();
       return (/Requests/.test(nav) && (await page.getByRole("link", { name: "New request" }).count()) === 1) || nav;
     });
@@ -132,7 +134,7 @@ const status = (page) => page.getByTestId("rfq-status").first().getAttribute("da
       await other.page.getByTestId("rfq-lines").waitFor({ timeout: 25000 });
       const actions = await other.page.getByTestId("rfq-actions").count();
       await other.page.goto(draft2Url + "/edit");
-      await other.page.getByRole("alert").first().waitFor({ timeout: 15000 });
+      await alertOf(other.page).waitFor({ timeout: 15000 });
       return (actions === 0 && /view this request but not change it/.test(await text(other.page))) || `actions=${actions}`;
     });
     await other.ctx.close();
@@ -163,8 +165,8 @@ const status = (page) => page.getByTestId("rfq-status").first().getAttribute("da
     });
     await check("4. a submitted RFQ cannot be edited even by direct URL", async () => {
       await page.goto(rfqUrl + "/edit");
-      await page.getByRole("alert").first().waitFor({ timeout: 15000 });
-      return (await page.getByTestId("rfq-form").count()) === 0;
+      await alertOf(page).waitFor({ timeout: 15000 });
+      return ((await page.getByTestId("rfq-form").count()) === 0 && /not change it/.test(await text(page))) || (await text(page));
     });
   }
 
@@ -337,7 +339,7 @@ const status = (page) => page.getByTestId("rfq-status").first().getAttribute("da
     await page.getByTestId("rfq-list").waitFor({ timeout: 25000 });
     await check("list: search by title and filter by status", async () => {
       await page.getByRole("searchbox").fill("workshop supplies");
-      await page.getByTestId(`rfq-${reference}`).waitFor({ timeout: 10000 });
+      await page.waitForFunction(() => document.querySelectorAll("[data-testid=rfq-list] tbody tr").length === 1, null, { timeout: 10000 });
       const rows = await page.getByTestId("rfq-list").locator("tbody tr").count();
       await page.getByRole("searchbox").fill("");
       await page.getByLabel("Status").selectOption("cancelled");
@@ -357,7 +359,7 @@ const status = (page) => page.getByTestId("rfq-status").first().getAttribute("da
       await v.page.getByTestId("rfq-lines").waitFor({ timeout: 20000 });
       const actions = await v.page.getByTestId("rfq-actions").count();
       await v.page.goto(WEB + "/rfqs/new");
-      await v.page.getByRole("alert").first().waitFor({ timeout: 15000 });
+      await alertOf(v.page).waitFor({ timeout: 15000 });
       return (create === 0 && actions === 0 && /does not permit/.test(await text(v.page))) || `${create} ${actions}`;
     });
     await check("12. the API refuses a viewer's write even when the UI is bypassed", async () => {
@@ -373,7 +375,7 @@ const status = (page) => page.getByTestId("rfq-status").first().getAttribute("da
       await a.page.getByRole("navigation").first().waitFor({ timeout: 25000 });
       const nav = await a.page.getByRole("navigation").first().innerText();
       await a.page.goto(WEB + "/rfqs");
-      await a.page.getByRole("alert").first().waitFor({ timeout: 15000 });
+      await alertOf(a.page).waitFor({ timeout: 15000 });
       return !/Requests/.test(nav);
     });
     await a.ctx.close();
@@ -383,7 +385,7 @@ const status = (page) => page.getByTestId("rfq-status").first().getAttribute("da
       await o.page.getByText(/No requests match/).waitFor({ timeout: 15000 });
       const list = await text(o.page);
       await o.page.goto(rfqUrl);
-      await o.page.getByRole("alert").first().waitFor({ timeout: 15000 });
+      await alertOf(o.page).waitFor({ timeout: 15000 });
       return !list.includes(reference) && !(await o.page.locator("body").innerText()).includes(reference);
     });
     await o.ctx.close();
@@ -413,7 +415,8 @@ const status = (page) => page.getByTestId("rfq-status").first().getAttribute("da
     await page.goto(WEB + "/rfqs");
     await check("Persian: the list is translated", async () => {
       await page.getByRole("heading", { name: "درخواست‌ها", exact: true }).waitFor({ timeout: 15000 });
-      return /درخواست جدید/.test(await text(page));
+      await page.getByRole("link", { name: "درخواست جدید" }).waitFor({ timeout: 15000 });
+      return true;
     });
     await page.getByLabel(/زبان/).selectOption("en");
     await page.waitForFunction(() => document.documentElement.dir === "ltr");

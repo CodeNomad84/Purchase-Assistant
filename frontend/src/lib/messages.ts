@@ -521,7 +521,7 @@ export const messages = {
       quotesNone: "No quotations yet.",
       enterQuotation: "Enter a quotation",
       importQuotations: "Import quotations",
-      revisions: "revisions",
+      revisions: "Revisions",
       comparison: "Comparison",
       comparisonNone: "No comparison yet.",
       startComparison: "Start a comparison",
