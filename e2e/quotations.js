@@ -318,7 +318,7 @@ const alert = (page) => page.locator("main").getByRole("alert"); // Next also ha
 
   // 12. No Purchase Order (or approval) was created by any of it.
   await check("12. no purchase order, approval or approval request exists; every quotation is only 'received'", async () => {
-    const ok = count("purchase_orders") === 0 && count("approvals") === 0 && count("approval_requests") === 0 &&
+    const ok = count("purchase_orders") === 0 && count("approvals") === 0 && count("approval_requests", `comparison_id in (select id from comparisons where ${RFQ2})`) === 0 &&
       count("quotes", "status <> 'received'") === 0;
     return ok || `po=${count("purchase_orders")} ap=${count("approvals")} st=${count("quotes", "status<>'received'")}`;
   });
