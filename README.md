@@ -166,3 +166,16 @@ to private/internal addresses are dropped.
 Supplier qualification, department policies, optional AI assistants and the multi-tenant SaaS
 decision are recorded in [docs/architecture/future-requirements.md](docs/architecture/future-requirements.md).
 None of it is implemented; each item needs explicit milestone approval.
+
+
+## Platform administrators (operator CLI)
+
+Platform administrators are independent of any organization and can only manage organization
+lifecycle (provision, suspend, activate, recover an organization administrator). They are created
+only here, never through the API or an identity-provider claim; every change is audited.
+
+```bash
+.venv/bin/python -m procurement.platform_cli grant ops@example.com --display-name "Ops"
+.venv/bin/python -m procurement.platform_cli revoke ops@example.com
+.venv/bin/python -m procurement.platform_cli list
+```
