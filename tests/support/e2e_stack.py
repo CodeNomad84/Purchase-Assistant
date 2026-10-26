@@ -21,23 +21,31 @@ import subprocess
 import sys
 import time
 import urllib.request
+import uuid
+from decimal import Decimal
 from pathlib import Path
 
 import asyncpg
 from alembic import command
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from procurement.models import (
+    Inquiry,
+    LineItem,
     Organization,
     OrganizationMembership,
     Permission,
     PlatformAdmin,
     Role,
     RolePermission,
+    Supplier,
     User,
     UserRoleAssignment,
 )
+from procurement.models.enums import SupplierStatus
+from procurement.repositories.commercial import QuoteRepository
+from procurement.schemas.commercial import QuoteCreate, QuoteRevisionCreate
 from procurement.seed.run import seed
 from tests.conftest import ROOT, _admin_url, _with_database, alembic_config
 
@@ -51,6 +59,8 @@ USERS = [
     "admin@demo.example",  # demo Organization Admin
     "platform@ops.example",  # platform administrator, member of no organization
     "newhire@demo.example",  # invited by the browser suite
+    "pm@demo.example",  # Procurement Manager (reviewer)
+    "fin@demo.example",  # Finance / Budget Approver (reviewer)
 ]
 
 
@@ -116,8 +126,64 @@ async def prepare(admin_url: str, name: str) -> str:
                 ),
             ]
         )
+        await _seed_workflow(s, demo.id)
     await engine.dispose()
     return url
+
+
+async def _seed_workflow(s: AsyncSession, org_id: uuid.UUID) -> None:
+    """Synthetic RFQ with quotations in two currencies (one without lead time), two reviewers."""
+    inquiry = Inquiry(organization_id=org_id, reference="RFQ-E2E-1", title="Bolts and nuts")
+    s.add(inquiry)
+    await s.flush()
+    s.add(
+        LineItem(
+            organization_id=org_id,
+            inquiry_id=inquiry.id,
+            line_number=1,
+            description="Hex bolt M10x50",
+            quantity=Decimal("500"),
+            unit="pcs",
+        )
+    )
+    offers = [
+        ("Acme Fasteners", SupplierStatus.APPROVED, "EUR", "1000.00", 12),
+        ("Beta Metals", SupplierStatus.APPROVED, "EUR", "930.50", None),
+        ("Gamma Supply", SupplierStatus.PENDING_REVIEW, "USD", "1100.00", 9),
+    ]
+    for name, status, currency, total, lead in offers:
+        supplier = Supplier(
+            organization_id=org_id, name=name, normalized_name=name.lower(), status=status
+        )
+        s.add(supplier)
+        await s.flush()
+        await QuoteRepository(s, org_id).add(
+            QuoteCreate(
+                inquiry_id=inquiry.id,
+                supplier_id=supplier.id,
+                first_revision=QuoteRevisionCreate(
+                    currency=currency,
+                    total_amount=Decimal(total),
+                    lead_time_days=lead,
+                    payload={"payment_terms": "Net 30"} if name == "Acme Fasteners" else {},
+                ),
+            )
+        )
+    for email, role in (
+        ("pm@demo.example", "Procurement Manager"),
+        ("fin@demo.example", "Finance / Budget Approver"),
+    ):
+        user = User(email=email, display_name=email.split("@")[0].upper())
+        s.add(user)
+        await s.flush()
+        s.add(OrganizationMembership(organization_id=org_id, user_id=user.id))
+        await s.flush()
+        role_id = (
+            await s.execute(
+                select(Role.id).where(Role.organization_id == org_id, Role.name == role)
+            )
+        ).scalar_one()
+        s.add(UserRoleAssignment(organization_id=org_id, user_id=user.id, role_id=role_id))
 
 
 def wait_http(url: str, timeout: float = 90) -> None:

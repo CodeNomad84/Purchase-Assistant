@@ -54,6 +54,7 @@ from procurement.schemas.approval import (
     PolicyOut,
     PolicyStep,
     PolicyStepOut,
+    ReviewerRole,
     StepOut,
     SubmitForApproval,
 )
@@ -708,7 +709,13 @@ class ApprovalService:
                     eligible_reviewers=len(await self._eligible_reviewers(s.role_id, s.department)),
                 )
             )
+        review_roles = await self._roles_with_review_permission()
         return PolicyOut(
+            reviewer_roles=[
+                ReviewerRole(id=rid, name=names[rid])
+                for rid in sorted(review_roles, key=lambda r: names.get(r, ""))
+                if rid in names
+            ],
             configured=route.version is not None,
             name=route.name,
             version=route.version,

@@ -73,7 +73,13 @@ class PolicyStepOut(_Out):
     eligible_reviewers: int
 
 
+class ReviewerRole(_Out):
+    id: uuid.UUID
+    name: str
+
+
 class PolicyOut(_Out):
+    reviewer_roles: list[ReviewerRole]  # roles usable in a route (they carry approval.review)
     configured: bool  # False: the built-in default route is shown (not yet saved)
     name: str
     version: int | None

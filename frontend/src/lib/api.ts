@@ -130,12 +130,17 @@ export function apiGet<T>(path: string, devUser?: string): Promise<T> {
   return request<T>(path, {}, devUser);
 }
 
-export function apiPost<T>(path: string, body: unknown, devUser: string): Promise<T> {
+export function apiPost<T>(
+  path: string,
+  body: unknown,
+  devUser: string,
+  extraHeaders: Record<string, string> = {},
+): Promise<T> {
   return request<T>(
     path,
     {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...extraHeaders },
       body: JSON.stringify(body),
     },
     devUser,
@@ -468,4 +473,189 @@ export interface PlatformOrganization {
   active_members: number;
   active_admins: number;
   created_at: string;
+}
+
+// ---- Comparison and review & approval -------------------------------------------------------
+
+export interface ComparableInquiry {
+  inquiry_id: string;
+  reference: string;
+  title: string | null;
+  review_status: string;
+  quote_count: number;
+}
+
+export interface ComparisonListItem {
+  id: string;
+  inquiry_reference: string;
+  title: string | null;
+  status: "draft" | "recommended";
+  version: number;
+  quote_count: number;
+  has_recommendation: boolean;
+  updated_at: string;
+}
+
+export interface Criteria {
+  price_weight: string;
+  lead_time_weight: string;
+}
+
+export interface LinePrice {
+  line_number: number;
+  description: string;
+  quantity: string;
+  unit: string | null;
+  unit_price: string | null;
+}
+
+export interface EntryResult {
+  quote_id: string;
+  quote_revision_id: string;
+  revision_number: number;
+  supplier_id: string;
+  supplier_name: string;
+  supplier_status: string;
+  source: {
+    currency: string;
+    total_amount: string;
+    lead_time_days: number | null;
+    valid_until: string | null;
+    payment_terms: string | null;
+  };
+  price_score: string | null;
+  lead_time_score: string | null;
+  weighted_score: string | null;
+  rank: number | null;
+  complete: boolean;
+  recommendable: boolean;
+  flags: string[];
+  lines: LinePrice[] | null;
+}
+
+export interface CurrencyGroup {
+  currency: string;
+  entries: EntryResult[];
+  ranked_count: number;
+}
+
+export interface ComparisonResult {
+  groups: CurrencyGroup[];
+  cross_currency: boolean;
+  incomplete_count: number;
+}
+
+export interface Recommendation {
+  quote_id: string;
+  quote_revision_id: string;
+  supplier_name: string;
+  rationale: string;
+  recommended_by_user_id: string;
+  recommended_at: string;
+  is_approved_decision: boolean;
+}
+
+export interface ApprovalSummary {
+  id: string;
+  status: string;
+  comparison_version: number;
+  is_current: boolean;
+  created_at: string;
+}
+
+export interface Comparison {
+  id: string;
+  inquiry_id: string;
+  inquiry_reference: string;
+  inquiry_title: string | null;
+  inquiry_review_status: string;
+  title: string | null;
+  status: "draft" | "recommended";
+  version: number;
+  criteria: Criteria;
+  lines: { line_number: number; description: string; quantity: string; unit: string | null }[];
+  result: ComparisonResult;
+  recommendation: Recommendation | null;
+  approvals: ApprovalSummary[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PolicyStep {
+  name: string;
+  stage: number;
+  role_id: string;
+  role_name: string;
+  department: string | null;
+  required_approvals: number;
+  eligible_reviewers: number;
+}
+
+export interface ApprovalPolicy {
+  reviewer_roles: { id: string; name: string }[];
+  configured: boolean;
+  name: string;
+  version: number | null;
+  block_self_approval: boolean;
+  steps: PolicyStep[];
+}
+
+export interface StepDecisionOut {
+  id: string;
+  actor_name: string;
+  decision: "approved" | "rejected" | "changes_requested";
+  comment: string | null;
+  decided_at: string;
+}
+
+export interface ApprovalStep {
+  id: string;
+  stage: number;
+  name: string;
+  role_name: string;
+  department: string | null;
+  required_approvals: number;
+  status: "waiting" | "active" | "approved" | "closed";
+  approvals: number;
+  decisions: StepDecisionOut[];
+  can_decide: boolean;
+}
+
+export interface ApprovalHistoryEvent {
+  at: string;
+  kind: "submitted" | "decision" | "superseded" | "completed";
+  actor_name: string | null;
+  detail: Record<string, unknown>;
+}
+
+export interface Approval {
+  id: string;
+  comparison_id: string;
+  comparison_version: number;
+  comparison_is_current: boolean;
+  inquiry_reference: string;
+  status: "pending" | "approved" | "rejected" | "changes_requested" | "superseded";
+  requested_by_name: string;
+  note: string | null;
+  payload: { recommendation?: Recommendation; result?: ComparisonResult } & Record<string, unknown>;
+  payload_sha256: string;
+  block_self_approval: boolean;
+  steps: ApprovalStep[];
+  history: ApprovalHistoryEvent[];
+  created_at: string;
+  completed_at: string | null;
+  creates_purchase_order: boolean;
+}
+
+export interface ApprovalListItem {
+  id: string;
+  comparison_id: string;
+  inquiry_reference: string;
+  title: string | null;
+  supplier_name: string | null;
+  status: string;
+  requested_by_name: string;
+  created_at: string;
+  active_steps: string[];
+  can_act: boolean;
 }

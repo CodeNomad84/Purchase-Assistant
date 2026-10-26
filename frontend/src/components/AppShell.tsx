@@ -130,8 +130,20 @@ function Shell({ children }: { children: React.ReactNode }) {
     { href: "/upload", label: m.nav.upload, enabled: true },
     { href: "/catalog", label: m.nav.catalog, enabled: true },
     { href: "/discovery", label: m.nav.discovery, enabled: true },
-    { href: "/comparison", label: m.nav.comparison, enabled: false },
-    { href: "/review", label: m.nav.review, enabled: false },
+    {
+      href: "/comparison",
+      label: m.nav.comparison,
+      enabled: true,
+      hidden: !permissions.includes("comparison.read"),
+    },
+    {
+      href: "/review",
+      label: m.nav.review,
+      enabled: true,
+      hidden: !permissions.some((p) =>
+        ["approval.submit", "approval.review", "approval.read_all"].includes(p),
+      ),
+    },
     { href: "/history", label: m.nav.history, enabled: true },
     { href: "/settings", label: m.nav.settings, enabled: true },
     {
