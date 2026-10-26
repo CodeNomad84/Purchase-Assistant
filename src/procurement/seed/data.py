@@ -29,7 +29,14 @@ _WORKFLOW = [
 ]
 ROLES = {
     "category_manager": list(PERMISSIONS),
-    "buyer": ["catalog.read", "catalog.import", "search.run", "inquiry.read", *_WORKFLOW],
+    "buyer": [
+        "catalog.read",
+        "catalog.import",
+        "search.run",
+        "inquiry.read",
+        "inquiry.manage",
+        *_WORKFLOW,
+    ],
     "viewer": ["catalog.read", "inquiry.read", "comparison.read", "quote.read"],
 }
 ADMIN_USER = ("admin@demo.example", "Alex Admin (Organization Admin)")

@@ -27,7 +27,7 @@ from procurement.models import (
     User,
     UserRoleAssignment,
 )
-from procurement.models.enums import SupplierStatus
+from procurement.models.enums import InquiryStatus, SupplierStatus
 from procurement.repositories.commercial import QuoteRepository
 from procurement.schemas.administration import ProvisionOrganization
 from procurement.schemas.commercial import QuoteCreate, QuoteRevisionCreate
@@ -131,7 +131,12 @@ class World:
 
     async def new_inquiry(self, reference: str) -> uuid.UUID:
         async with self.sm() as s, s.begin():
-            inquiry = Inquiry(organization_id=self.org, reference=reference, title=reference)
+            inquiry = Inquiry(
+                organization_id=self.org,
+                reference=reference,
+                title=reference,
+                status=InquiryStatus.OPEN,  # drafts take no quotations
+            )
             s.add(inquiry)
             await s.flush()
             s.add(

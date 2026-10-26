@@ -84,6 +84,7 @@ class Inquiry(Base):
     organization_id: Mapped[uuid.UUID] = _org()
     reference: Mapped[str] = mapped_column(String(100))
     title: Mapped[str | None] = mapped_column(String(300))
+    description: Mapped[str | None] = mapped_column(Text)
     status: Mapped[InquiryStatus] = mapped_column(
         enum_type(InquiryStatus, "inquiry_status"), default=InquiryStatus.DRAFT
     )
@@ -155,6 +156,7 @@ class LineItem(Base):
     line_number: Mapped[int] = mapped_column(Integer)
     product_id: Mapped[uuid.UUID | None]
     description: Mapped[str] = mapped_column(Text)
+    specification: Mapped[str | None] = mapped_column(Text)  # required technical specification
     quantity: Mapped[Decimal] = mapped_column(Numeric(MONEY_PRECISION, QUANTITY_SCALE))
     unit: Mapped[str | None] = mapped_column(String(32))
     target_unit_price: Mapped[Decimal | None] = mapped_column(Numeric(MONEY_PRECISION, MONEY_SCALE))

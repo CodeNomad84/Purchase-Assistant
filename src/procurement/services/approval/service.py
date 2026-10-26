@@ -40,6 +40,7 @@ from procurement.models import (
 from procurement.models.enums import (
     ApprovalRequestStatus,
     ApprovalStepStatus,
+    InquiryStatus,
     MembershipStatus,
     StepDecision,
 )
@@ -60,6 +61,7 @@ from procurement.schemas.approval import (
 )
 from procurement.services.administration.catalogue import TEMPLATES_BY_KEY
 from procurement.services.comparison.service import ComparisonService
+from procurement.services.rfq import lifecycle
 
 REVIEW = "approval.review"
 SUBMIT = "approval.submit"
@@ -165,6 +167,13 @@ class ApprovalService:
         pending = await self._pending_for(comparison.id)
         if pending is not None:  # repeated submission: return the open request, create nothing
             return await self._render(pending), False
+        inquiry = await lifecycle.lock_inquiry(self._s, self._org, comparison.inquiry_id)
+        if inquiry.status is not InquiryStatus.EVALUATION:
+            raise AppError(
+                ErrorCode.RFQ_INVALID_STATE,
+                f"Request {inquiry.reference} is {lifecycle.describe(inquiry.status)}; only a "
+                "request under evaluation can be submitted for approval.",
+            )
         if comparison.version != body.expected_version:
             raise AppError(
                 ErrorCode.COMPARISON_CONFLICT,
@@ -244,6 +253,15 @@ class ApprovalService:
                     else ApprovalStepStatus.WAITING,
                 )
             )
+        lifecycle.move(
+            self._s,
+            inquiry,
+            InquiryStatus.APPROVAL_PENDING,
+            actor=lifecycle.Actor.SYSTEM,
+            actor_user_id=self._p.user_id,
+            trigger="approval_submitted",
+            extra={"approval_request_id": str(request.id)},
+        )
         self._audit(
             "approval.request.submitted",
             "approval_request",
@@ -355,6 +373,22 @@ class ApprovalService:
                     s.status = ApprovalStepStatus.CLOSED
             self._audit(
                 f"approval.request.{request.status.value}", "approval_request", request.id, {}
+            )
+        follows = {
+            ApprovalRequestStatus.APPROVED: InquiryStatus.APPROVED,
+            ApprovalRequestStatus.REJECTED: InquiryStatus.REJECTED,
+            ApprovalRequestStatus.CHANGES_REQUESTED: InquiryStatus.EVALUATION,
+        }.get(request.status)
+        if follows is not None:
+            await lifecycle.system_move(
+                self._s,
+                self._org,
+                comparison.inquiry_id,
+                follows,
+                actor_user_id=self._p.user_id,
+                trigger=f"approval_{request.status.value}",
+                only_from=(InquiryStatus.APPROVAL_PENDING,),
+                extra={"approval_request_id": str(request.id)},
             )
         await self._s.commit()
         return await self._render(request)

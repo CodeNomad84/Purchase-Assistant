@@ -43,7 +43,7 @@ from procurement.models import (
     User,
     UserRoleAssignment,
 )
-from procurement.models.enums import SupplierStatus
+from procurement.models.enums import InquiryStatus, SupplierStatus
 from procurement.repositories.commercial import QuoteRepository
 from procurement.schemas.commercial import QuoteCreate, QuoteRevisionCreate
 from procurement.seed.run import seed
@@ -133,7 +133,12 @@ async def prepare(admin_url: str, name: str) -> str:
 
 async def _seed_workflow(s: AsyncSession, org_id: uuid.UUID) -> None:
     """Synthetic RFQ with quotations in two currencies (one without lead time), two reviewers."""
-    inquiry = Inquiry(organization_id=org_id, reference="RFQ-E2E-1", title="Bolts and nuts")
+    inquiry = Inquiry(
+        organization_id=org_id,
+        reference="RFQ-E2E-1",
+        title="Bolts and nuts",
+        status=InquiryStatus.OPEN,
+    )
     s.add(inquiry)
     await s.flush()
     s.add(
@@ -190,7 +195,12 @@ async def _seed_workflow(s: AsyncSession, org_id: uuid.UUID) -> None:
 async def _seed_quotation_workflow(s: AsyncSession, org_id: uuid.UUID) -> None:
     """A two-line RFQ with no quotations yet, plus suppliers in every eligibility state. The
     product has no RFQ-creation feature in this milestone, so the browser suite starts from it."""
-    inquiry = Inquiry(organization_id=org_id, reference="RFQ-E2E-2", title="Cable and connectors")
+    inquiry = Inquiry(
+        organization_id=org_id,
+        reference="RFQ-E2E-2",
+        title="Cable and connectors",
+        status=InquiryStatus.OPEN,
+    )
     s.add(inquiry)
     await s.flush()
     for number, description, quantity, unit in (

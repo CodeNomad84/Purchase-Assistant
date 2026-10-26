@@ -52,9 +52,19 @@ class SupplierStatus(StrEnum):
 
 
 class InquiryStatus(StrEnum):
+    """Request lifecycle (transition rules: services/rfq/lifecycle.py).
+
+    OPEN means "submitted and collecting quotations". IMPORTED is the legacy-import equivalent of
+    OPEN. EVALUATION, APPROVAL_PENDING, APPROVED and REJECTED follow the comparison and approval
+    records and are set only by those workflows, never directly by a client."""
+
     DRAFT = "draft"
     IMPORTED = "imported"
     OPEN = "open"
+    EVALUATION = "evaluation"
+    APPROVAL_PENDING = "approval_pending"
+    APPROVED = "approved"
+    REJECTED = "rejected"
     CLOSED = "closed"
     CANCELLED = "cancelled"
 

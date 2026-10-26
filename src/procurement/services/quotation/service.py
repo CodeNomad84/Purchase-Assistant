@@ -22,7 +22,7 @@ from procurement.api.deps import Principal
 from procurement.core.clock import utcnow
 from procurement.core.errors import AppError, ErrorCode
 from procurement.models import AuditLog, Inquiry, LineItem, Quote, QuoteRevision, Supplier
-from procurement.models.enums import InquiryStatus, QuoteStatus, SupplierStatus
+from procurement.models.enums import QuoteStatus, SupplierStatus
 from procurement.repositories.commercial import QuoteRepository
 from procurement.schemas.commercial import QuoteCreate, QuoteRevisionCreate
 from procurement.schemas.quotation import (
@@ -46,10 +46,11 @@ from procurement.services.quotation.domain import (
     line_total,
     missing_lines,
 )
+from procurement.services.rfq import lifecycle
 
 READ = "quote.read"
 MANAGE = "quote.manage"
-_OPEN_INQUIRY = (InquiryStatus.DRAFT, InquiryStatus.IMPORTED, InquiryStatus.OPEN)
+_OPEN_INQUIRY = lifecycle.ACCEPTS_QUOTATIONS
 _REVISABLE = (QuoteStatus.RECEIVED, QuoteStatus.UNDER_REVIEW)
 MANUAL_SOURCE: dict[str, Any] = {"kind": "manual"}
 
@@ -218,7 +219,8 @@ class QuotationService:
     ) -> Quote:
         """Validate and stage a new quotation + revision 1. The caller owns the commit (import
         confirmation batches many). Raises AppError on any rule violation."""
-        inquiry = await self._inquiry(body.inquiry_id)
+        # FOR SHARE: the request cannot change state (e.g. move to approval) while this is validated
+        inquiry = await lifecycle.lock_inquiry(self._s, self._org, body.inquiry_id, share=True)
         supplier = await self._supplier(body.supplier_id)
         self._require_open(inquiry)
         self._require_eligible(supplier)
@@ -280,7 +282,7 @@ class QuotationService:
         ).scalar_one_or_none()
         if locked is None:
             raise AppError(ErrorCode.NOT_FOUND, "Quotation not found")
-        inquiry = await self._inquiry(locked.inquiry_id)
+        inquiry = await lifecycle.lock_inquiry(self._s, self._org, locked.inquiry_id, share=True)
         supplier = await self._supplier(locked.supplier_id)
         self._require_open(inquiry)
         self._require_eligible(supplier)
@@ -344,7 +346,8 @@ class QuotationService:
         if inquiry.status not in _OPEN_INQUIRY:
             raise AppError(
                 ErrorCode.QUOTATION_INVALID,
-                f"Request {inquiry.reference} is {inquiry.status.value}; it takes no quotations.",
+                f"Request {inquiry.reference} is {lifecycle.describe(inquiry.status)}; it takes no "
+                "quotations now.",
             )
 
     @staticmethod

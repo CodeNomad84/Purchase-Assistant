@@ -37,10 +37,11 @@ from procurement.services.quotation.domain import (
     build_revision,
     missing_lines,
 )
+from procurement.services.rfq.lifecycle import ACCEPTS_QUOTATIONS
 
 SUPPLIER_SIMILARITY: Final = 0.85
 MAX_CANDIDATES: Final = 5
-_OPEN: Final = (InquiryStatus.DRAFT, InquiryStatus.IMPORTED, InquiryStatus.OPEN)
+_OPEN: Final = ACCEPTS_QUOTATIONS
 _REVISABLE: Final = (QuoteStatus.RECEIVED, QuoteStatus.UNDER_REVIEW)
 _HEADER_ATTR: Final = {
     "quoted_on": "quoted_on",

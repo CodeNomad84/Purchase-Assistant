@@ -32,6 +32,7 @@ from procurement.models.enums import (
     ApprovalRequestStatus,
     ApprovalStepStatus,
     ComparisonStatus,
+    InquiryStatus,
 )
 from procurement.schemas.comparison import (
     ApprovalSummary,
@@ -46,6 +47,7 @@ from procurement.schemas.comparison import (
     UpdateComparison,
 )
 from procurement.services.comparison.engine import InquiryLineInput, QuoteInput, evaluate
+from procurement.services.rfq import lifecycle
 
 READ = "comparison.read"
 MANAGE = "comparison.manage"
@@ -132,15 +134,13 @@ class ComparisonService:
     # ------------------------------------------------------------------ writes
     async def create(self, body: CreateComparison) -> ComparisonOut:
         self._p.require(MANAGE)
-        inquiry = (
-            await self._s.execute(
-                select(Inquiry).where(
-                    Inquiry.organization_id == self._org, Inquiry.id == body.inquiry_id
-                )
+        inquiry = await lifecycle.lock_inquiry(self._s, self._org, body.inquiry_id)
+        if inquiry.status not in lifecycle.ACCEPTS_COMPARISON:
+            raise AppError(
+                ErrorCode.RFQ_INVALID_STATE,
+                f"Request {inquiry.reference} is {lifecycle.describe(inquiry.status)}; a "
+                "comparison can only be started while it is collecting or evaluating quotations.",
             )
-        ).scalar_one_or_none()
-        if inquiry is None:
-            raise AppError(ErrorCode.NOT_FOUND, "Request for quotation not found")
         pinned = await self._latest_revisions(inquiry.id)
         if not pinned:
             raise AppError(
@@ -170,6 +170,16 @@ class ComparisonService:
             comparison.id,
             {"inquiry_reference": inquiry.reference, "quotes": len(pinned)},
         )
+        if inquiry.status in (InquiryStatus.OPEN, InquiryStatus.IMPORTED):
+            lifecycle.move(
+                self._s,
+                inquiry,
+                InquiryStatus.EVALUATION,
+                actor=lifecycle.Actor.SYSTEM,
+                actor_user_id=self._p.user_id,
+                trigger="comparison_created",
+                extra={"comparison_id": str(comparison.id)},
+            )
         await self._s.commit()
         return await self.render(comparison)
 
@@ -545,6 +555,24 @@ async def supersede_pending(
         .scalars()
         .all()
     )
+    if pending:
+        inquiry_id = (
+            await session.execute(
+                select(Comparison.inquiry_id).where(
+                    Comparison.organization_id == organization_id, Comparison.id == comparison_id
+                )
+            )
+        ).scalar_one()
+        await lifecycle.system_move(
+            session,
+            organization_id,
+            inquiry_id,
+            InquiryStatus.EVALUATION,
+            actor_user_id=actor_user_id,
+            trigger="approval_superseded",
+            only_from=(InquiryStatus.APPROVAL_PENDING,),
+            extra={"reason": reason},
+        )
     for request in pending:
         request.status = ApprovalRequestStatus.SUPERSEDED
         request.completed_at = utcnow()
