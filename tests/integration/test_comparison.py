@@ -211,9 +211,8 @@ async def test_stale_version_is_rejected_and_concurrent_recommendations_serializ
         )
     )
     assert sorted(r.status_code for r in results) == [200, 409]
-    assert [r for r in results if r.status_code == 409][0].json()["error"][
-        "code"
-    ] == "COMPARISON_CONFLICT"
+    loser = next(r for r in results if r.status_code == 409)
+    assert loser.json()["error"]["code"] == "COMPARISON_CONFLICT"
     final = (await world.client.get(f"{CMP}/{cmp['id']}", headers=BUYER)).json()
     assert final["version"] == 2
     r = await world.client.put(
