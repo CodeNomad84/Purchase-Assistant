@@ -169,6 +169,7 @@ async def _seed_workflow(s: AsyncSession, org_id: uuid.UUID) -> None:
                 ),
             )
         )
+    await _seed_quotation_workflow(s, org_id)
     for email, role in (
         ("pm@demo.example", "Procurement Manager"),
         ("fin@demo.example", "Finance / Budget Approver"),
@@ -184,6 +185,36 @@ async def _seed_workflow(s: AsyncSession, org_id: uuid.UUID) -> None:
             )
         ).scalar_one()
         s.add(UserRoleAssignment(organization_id=org_id, user_id=user.id, role_id=role_id))
+
+
+async def _seed_quotation_workflow(s: AsyncSession, org_id: uuid.UUID) -> None:
+    """A two-line RFQ with no quotations yet, plus suppliers in every eligibility state. The
+    product has no RFQ-creation feature in this milestone, so the browser suite starts from it."""
+    inquiry = Inquiry(organization_id=org_id, reference="RFQ-E2E-2", title="Cable and connectors")
+    s.add(inquiry)
+    await s.flush()
+    for number, description, quantity, unit in (
+        (1, "Cable 3x1.5", "50", "m"),
+        (2, "Connector 16A", "100", "pcs"),
+    ):
+        s.add(
+            LineItem(
+                organization_id=org_id,
+                inquiry_id=inquiry.id,
+                line_number=number,
+                description=description,
+                quantity=Decimal(quantity),
+                unit=unit,
+            )
+        )
+    for name, status in (
+        ("Epsilon Corp", SupplierStatus.APPROVED),
+        ("Zeta Trading", SupplierStatus.APPROVED),
+        ("Delta Blocked", SupplierStatus.BLOCKED),
+    ):
+        s.add(
+            Supplier(organization_id=org_id, name=name, normalized_name=name.lower(), status=status)
+        )
 
 
 def wait_http(url: str, timeout: float = 90) -> None:

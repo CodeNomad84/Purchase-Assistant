@@ -312,3 +312,128 @@ def test_membership_migration_backfills_existing_assignments_and_round_trips(
         assert run_sync(read()) == (["active"], 2, 0)
     finally:
         run_sync(_admin(admin_url, f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
+
+
+def test_quotation_migration_keeps_existing_quotes_enforces_new_rules_and_round_trips(
+    admin_url: str,
+) -> None:
+    """0007 -> 0008 is additive: legacy quotes/revisions survive with NULL reference/date; the new
+    unique reference (per supplier, case-insensitive) and validity CHECK hold; downgrade keeps data."""
+    name = f"mig_{secrets.token_hex(6)}"
+    url = _with_database(admin_url, name)
+    run_sync(_admin(admin_url, f'CREATE DATABASE "{name}"'))
+    try:
+        migrate(url, "0007")
+
+        async def seed_legacy() -> None:
+            conn = await asyncpg.connect(url.replace("+asyncpg", ""))
+            try:
+                org = await conn.fetchval(
+                    "INSERT INTO organizations (name, slug, status) "
+                    "VALUES ('Legacy Org', 'legacy-org', 'active') RETURNING id"
+                )
+                supplier = await conn.fetchval(
+                    "INSERT INTO suppliers (organization_id, name, normalized_name, status) "
+                    "VALUES ($1, 'Acme', 'acme', 'approved') RETURNING id",
+                    org,
+                )
+                for ref in ("RFQ-1", "RFQ-2"):
+                    inquiry = await conn.fetchval(
+                        "INSERT INTO inquiries (organization_id, reference, status) VALUES ($1, $2, 'draft') "
+                        "RETURNING id",
+                        org,
+                        ref,
+                    )
+                    quote = await conn.fetchval(
+                        "INSERT INTO quotes (organization_id, inquiry_id, supplier_id, status) "
+                        "VALUES ($1, $2, $3, 'received') RETURNING id",
+                        org,
+                        inquiry,
+                        supplier,
+                    )
+                    await conn.execute(
+                        "INSERT INTO quote_revisions (organization_id, quote_id, revision_number, "
+                        "currency, total_amount) VALUES ($1, $2, 1, 'EUR', 10)",
+                        org,
+                        quote,
+                    )
+            finally:
+                await conn.close()
+
+        run_sync(seed_legacy())
+        migrate(url, "head")
+
+        async def after_upgrade() -> tuple[object, ...]:
+            conn = await asyncpg.connect(url.replace("+asyncpg", ""))
+            try:
+                rows = await conn.fetch(
+                    "SELECT q.quotation_reference, r.quoted_on, r.total_amount "
+                    "FROM quotes q JOIN quote_revisions r ON r.quote_id = q.id"
+                )
+                quotes = await conn.fetch("SELECT id, organization_id, supplier_id FROM quotes")
+                errors: list[str] = []
+                # case-insensitive uniqueness of (supplier, reference) on the same supplier
+                await conn.execute(
+                    "UPDATE quotes SET quotation_reference = 'Q-1' WHERE id = $1", quotes[0]["id"]
+                )
+                try:
+                    await conn.execute(
+                        "UPDATE quotes SET quotation_reference = 'q-1' WHERE id = $1",
+                        quotes[1]["id"],
+                    )
+                except asyncpg.UniqueViolationError:
+                    errors.append("unique")
+                try:
+                    await conn.execute(
+                        "UPDATE quotes SET quotation_reference = '  ' WHERE id = $1",
+                        quotes[1]["id"],
+                    )
+                except asyncpg.CheckViolationError:
+                    errors.append("blank")
+                try:
+                    await conn.execute(
+                        "INSERT INTO quote_revisions (organization_id, quote_id, revision_number, "
+                        "currency, total_amount, quoted_on, valid_until) "
+                        "VALUES ($1, $2, 2, 'EUR', 1, '2026-02-01', '2026-01-01')",
+                        quotes[0]["organization_id"],
+                        quotes[0]["id"],
+                    )
+                except asyncpg.CheckViolationError:
+                    errors.append("validity")
+                return ([tuple(r) for r in rows], errors)
+            finally:
+                await conn.close()
+
+        rows, errors = run_sync(after_upgrade())  # type: ignore[misc]
+        assert len(rows) == 2 and all(r[0] is None and r[1] is None for r in rows)  # type: ignore[index]
+        assert errors == ["unique", "blank", "validity"]
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(command.downgrade, alembic_config(url), "0007").result()
+
+        async def after_downgrade() -> tuple[int, int, set[str]]:
+            conn = await asyncpg.connect(url.replace("+asyncpg", ""))
+            try:
+                cols = {
+                    r["column_name"]
+                    for r in await conn.fetch(
+                        "SELECT column_name FROM information_schema.columns "
+                        "WHERE table_name IN ('quotes', 'quote_revisions')"
+                    )
+                }
+                return (
+                    await conn.fetchval("SELECT count(*) FROM quotes"),
+                    await conn.fetchval("SELECT count(*) FROM quote_revisions"),
+                    cols,
+                )
+            finally:
+                await conn.close()
+
+        quotes_n, revisions_n, cols = run_sync(after_downgrade())
+        assert (quotes_n, revisions_n) == (2, 2)  # commercial history survives the downgrade
+        assert "quotation_reference" not in cols and "quoted_on" not in cols
+        migrate(url)
+        tables, diffs, *_ = run_sync(_inspect(url))
+        assert tables == EXPECTED_TABLES and diffs == []
+    finally:
+        run_sync(_admin(admin_url, f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))

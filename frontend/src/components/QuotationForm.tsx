@@ -164,9 +164,10 @@ export function QuotationForm({
       )}
       {mode === "create" && (
         <div className="grid gap-4 md:grid-cols-2">
-          <label className="block text-sm">
-            {f.request}
+          <div className="text-sm">
+            <label htmlFor="quotation-request">{f.request}</label>
             <select
+              id="quotation-request"
               className={input}
               value={inquiryId}
               onChange={(e) => {
@@ -183,10 +184,16 @@ export function QuotationForm({
                 </option>
               ))}
             </select>
-          </label>
-          <label className="block text-sm">
-            {f.supplier}
-            <select className={input} value={supplierId} onChange={(e) => setSupplierId(e.target.value)} required>
+          </div>
+          <div className="text-sm">
+            <label htmlFor="quotation-supplier">{f.supplier}</label>
+            <select
+              id="quotation-supplier"
+              className={input}
+              value={supplierId}
+              onChange={(e) => setSupplierId(e.target.value)}
+              required
+            >
               <option value="">{f.chooseSupplier}</option>
               {options.suppliers.map((s) => (
                 <option key={s.id} value={s.id} disabled={!s.eligible}>
@@ -195,7 +202,7 @@ export function QuotationForm({
                 </option>
               ))}
             </select>
-          </label>
+          </div>
           <label className="block text-sm md:col-span-2">
             {f.reference}
             <input className={input} value={reference} maxLength={100} onChange={(e) => setReference(e.target.value)} required />
