@@ -20,11 +20,17 @@ PERMISSIONS = {
     for code, desc in CATALOGUE_PERMISSIONS.items()
     if not code.startswith("organization.members") and code != "organization.roles.assign"
 }
-_WORKFLOW = ["comparison.read", "comparison.manage", "approval.submit"]
+_WORKFLOW = [
+    "comparison.read",
+    "comparison.manage",
+    "approval.submit",
+    "quote.read",
+    "quote.manage",
+]
 ROLES = {
     "category_manager": list(PERMISSIONS),
     "buyer": ["catalog.read", "catalog.import", "search.run", "inquiry.read", *_WORKFLOW],
-    "viewer": ["catalog.read", "inquiry.read", "comparison.read"],
+    "viewer": ["catalog.read", "inquiry.read", "comparison.read", "quote.read"],
 }
 ADMIN_USER = ("admin@demo.example", "Alex Admin (Organization Admin)")
 USERS = [  # email, display name, role

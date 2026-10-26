@@ -50,6 +50,8 @@ class QuoteInput:
     lead_time_days: int | None
     valid_until: date | None
     payload: dict[str, Any]
+    quotation_reference: str | None = None
+    quoted_on: date | None = None
 
 
 @dataclass(frozen=True)
@@ -64,6 +66,9 @@ class _PayloadLine(BaseModel):
     model_config = ConfigDict(extra="forbid")
     line_number: int
     unit_price: condecimal(ge=0, max_digits=18, decimal_places=4)  # type: ignore[valid-type]
+    quantity: condecimal(gt=0, max_digits=18, decimal_places=6) | None = None  # type: ignore[valid-type]
+    unit: str | None = None
+    line_total: condecimal(ge=0, max_digits=18, decimal_places=4) | None = None  # type: ignore[valid-type]
 
 
 class _PayloadLines(BaseModel):
@@ -79,32 +84,73 @@ def payment_terms(payload: dict[str, Any]) -> str | None:
     return None
 
 
-def line_prices(
+def _parsed_lines(
     payload: dict[str, Any], inquiry_lines: Sequence[InquiryLineInput]
-) -> list[LinePrice] | None:
-    """Per-line unit prices ONLY when the payload validates strictly against the inquiry lines
-    (known, unique line numbers). Anything else yields None: no partial or guessed detail."""
+) -> list[_PayloadLine] | None:
+    """The payload's lines ONLY when they validate strictly against the inquiry lines (known,
+    unique line numbers). Anything else yields None: no partial or guessed detail."""
     if "lines" not in payload:
         return None
     try:
         parsed = _PayloadLines.model_validate(payload)
     except ValidationError:
         return None
-    by_number = {line.line_number: line for line in inquiry_lines}
+    known = {line.line_number for line in inquiry_lines}
     numbers = [p.line_number for p in parsed.lines]
-    if len(set(numbers)) != len(numbers) or not set(numbers) <= set(by_number):
+    if len(set(numbers)) != len(numbers) or not set(numbers) <= known:
         return None
-    priced = {p.line_number: Decimal(p.unit_price) for p in parsed.lines}
-    return [
-        LinePrice(
-            line_number=line.line_number,
-            description=line.description,
-            quantity=line.quantity,
-            unit=line.unit,
-            unit_price=priced.get(line.line_number),
+    return parsed.lines
+
+
+def line_prices(
+    payload: dict[str, Any], inquiry_lines: Sequence[InquiryLineInput]
+) -> list[LinePrice] | None:
+    parsed = _parsed_lines(payload, inquiry_lines)
+    if parsed is None:
+        return None
+    priced = {p.line_number: p for p in parsed}
+    out: list[LinePrice] = []
+    for line in sorted(inquiry_lines, key=lambda x: x.line_number):
+        quoted = priced.get(line.line_number)
+        out.append(
+            LinePrice(
+                line_number=line.line_number,
+                description=line.description,
+                quantity=line.quantity,
+                unit=line.unit,
+                unit_price=Decimal(quoted.unit_price) if quoted else None,
+                quoted_quantity=Decimal(quoted.quantity) if quoted and quoted.quantity else None,
+                quoted_unit=quoted.unit if quoted else None,
+            )
         )
-        for line in sorted(inquiry_lines, key=lambda x: x.line_number)
-    ]
+    return out
+
+
+def covers_all_lines(payload: dict[str, Any], inquiry_lines: Sequence[InquiryLineInput]) -> bool:
+    """False only when the quotation is itemized and leaves some RFQ line unquoted. A total-only
+    quotation (or unreadable lines) is not judged here: it is shown as not itemized."""
+    parsed = _parsed_lines(payload, inquiry_lines)
+    if parsed is None or not inquiry_lines:
+        return True
+    return {p.line_number for p in parsed} >= {line.line_number for line in inquiry_lines}
+
+
+def request_differences(
+    payload: dict[str, Any], inquiry_lines: Sequence[InquiryLineInput]
+) -> tuple[bool, bool]:
+    """(quantity differs, unit differs) between what was quoted and what was requested."""
+    parsed = _parsed_lines(payload, inquiry_lines)
+    if parsed is None:
+        return False, False
+    by_number = {line.line_number: line for line in inquiry_lines}
+    qty = unit = False
+    for p in parsed:
+        req = by_number[p.line_number]
+        if p.quantity is not None and Decimal(p.quantity) != req.quantity:
+            qty = True
+        if p.unit and req.unit and p.unit.casefold() != req.unit.casefold():
+            unit = True
+    return qty, unit
 
 
 def _normalize(value: Decimal, best: Decimal, worst: Decimal) -> Decimal:
@@ -129,7 +175,13 @@ def evaluate(
     for currency in sorted(by_currency):
         members = by_currency[currency]
         needs_lead = criteria.lead_time_weight > 0
-        complete = [m for m in members if not needs_lead or m.lead_time_days is not None]
+        covers = {m.quote_id: covers_all_lines(m.payload, inquiry_lines) for m in members}
+
+        is_ok = {
+            m.quote_id: (not needs_lead or m.lead_time_days is not None) and covers[m.quote_id]
+            for m in members
+        }
+        complete = [m for m in members if is_ok[m.quote_id]]
         prices = [m.total_amount for m in complete]
         leads = [Decimal(m.lead_time_days) for m in complete if m.lead_time_days is not None]
         p_best, p_worst = (min(prices), max(prices)) if prices else (Decimal(0), Decimal(0))
@@ -137,8 +189,7 @@ def evaluate(
 
         scored: list[tuple[QuoteInput, Decimal | None, Decimal | None, Decimal | None]] = []
         for m in members:
-            is_complete = not needs_lead or m.lead_time_days is not None
-            if not is_complete:
+            if not is_ok[m.quote_id]:
                 scored.append((m, None, None, None))
                 continue
             p_score = _normalize(m.total_amount, p_best, p_worst)
@@ -178,7 +229,10 @@ def evaluate(
             flags: list[Flag] = []
             is_complete = weighted is not None
             if not is_complete:
-                flags.append(Flag.MISSING_LEAD_TIME)
+                if needs_lead and q.lead_time_days is None:
+                    flags.append(Flag.MISSING_LEAD_TIME)
+                if not covers[q.quote_id]:
+                    flags.append(Flag.PARTIAL_LINE_COVERAGE)
                 incomplete += 1
             elif q.lead_time_days is None:
                 flags.append(Flag.LEAD_TIME_NOT_PROVIDED)
@@ -194,6 +248,11 @@ def evaluate(
                 flags.append(Flag.PAYMENT_TERMS_NOT_PROVIDED)
             if q.has_newer_revision:
                 flags.append(Flag.SUPERSEDED_REVISION)
+            qty_differs, unit_differs = request_differences(q.payload, inquiry_lines)
+            if qty_differs:
+                flags.append(Flag.QUANTITY_DIFFERS_FROM_REQUEST)
+            if unit_differs:
+                flags.append(Flag.UNIT_DIFFERS_FROM_REQUEST)
             if len(members) == 1:
                 flags.append(Flag.SINGLE_QUOTE_IN_CURRENCY)
             entries.append(
@@ -204,10 +263,12 @@ def evaluate(
                     supplier_id=q.supplier_id,
                     supplier_name=q.supplier_name,
                     supplier_status=q.supplier_status,
+                    quotation_reference=q.quotation_reference,
                     source=SourceValues(
                         currency=q.currency,
                         total_amount=q.total_amount,
                         lead_time_days=q.lead_time_days,
+                        quoted_on=q.quoted_on,
                         valid_until=q.valid_until,
                         payment_terms=terms,
                     ),

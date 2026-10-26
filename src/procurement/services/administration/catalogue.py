@@ -27,6 +27,8 @@ PERMISSIONS: dict[str, str] = {
     "organization.members.read": "View organization members, roles and permission summaries",
     "organization.members.manage": "Invite, update, deactivate and reactivate organization members",
     "organization.roles.assign": "Assign and revoke roles for organization members",
+    "quote.read": "View supplier quotations and their revisions",
+    "quote.manage": "Enter, revise and import supplier quotations",
     "comparison.read": "View supplier quotation comparisons",
     "comparison.manage": "Create and edit comparisons and record recommendations",
     "approval.submit": "Submit a comparison recommendation for review",
@@ -40,7 +42,7 @@ ADMIN_PERMISSIONS = frozenset(
     {"organization.members.manage", "organization.roles.assign", "organization.configure"}
 )
 
-_READ = ["catalog.read", "inquiry.read", "comparison.read"]
+_READ = ["catalog.read", "inquiry.read", "comparison.read", "quote.read"]
 
 
 @dataclass(frozen=True)
@@ -79,6 +81,7 @@ ROLE_TEMPLATES: tuple[RoleTemplate, ...] = (
             *_READ,
             "catalog.import",
             "search.run",
+            "quote.manage",
             "comparison.manage",
             "approval.submit",
             "approval.review",
@@ -91,7 +94,14 @@ ROLE_TEMPLATES: tuple[RoleTemplate, ...] = (
         "buyer",
         "Buyer / Purchaser",
         "Runs sourcing, imports quotations, prepares comparisons and submits recommendations.",
-        (*_READ, "catalog.import", "search.run", "comparison.manage", "approval.submit"),
+        (
+            *_READ,
+            "catalog.import",
+            "search.run",
+            "quote.manage",
+            "comparison.manage",
+            "approval.submit",
+        ),
     ),
     RoleTemplate(
         "department_requester",

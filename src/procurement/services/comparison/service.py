@@ -471,7 +471,13 @@ class ComparisonService:
         )
         rows = (
             await self._s.execute(
-                select(ComparisonEntry.quote_id, QuoteRevision, Supplier, newest.c.n)
+                select(
+                    ComparisonEntry.quote_id,
+                    QuoteRevision,
+                    Supplier,
+                    newest.c.n,
+                    Quote.quotation_reference,
+                )
                 .join(
                     QuoteRevision,
                     (QuoteRevision.organization_id == ComparisonEntry.organization_id)
@@ -508,8 +514,10 @@ class ComparisonService:
                 lead_time_days=rev.lead_time_days,
                 valid_until=rev.valid_until,
                 payload=rev.payload,
+                quotation_reference=reference,
+                quoted_on=rev.quoted_on,
             )
-            for quote_id, rev, supplier, newest_n in rows
+            for quote_id, rev, supplier, newest_n, reference in rows
         ]
 
 

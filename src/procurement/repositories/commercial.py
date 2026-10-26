@@ -35,6 +35,7 @@ class QuoteRepository(TenantRepository):
             organization_id=self._org,
             inquiry_id=data.inquiry_id,
             supplier_id=data.supplier_id,
+            quotation_reference=data.quotation_reference,
             status=QuoteStatus.RECEIVED,
         )
         self._session.add(quote)

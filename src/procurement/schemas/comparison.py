@@ -30,6 +30,11 @@ class Flag(StrEnum):
     PAYMENT_TERMS_NOT_PROVIDED = "payment_terms_not_provided"
     SUPERSEDED_REVISION = "superseded_revision"  # a newer revision exists than the one compared
     SINGLE_QUOTE_IN_CURRENCY = "single_quote_in_currency"
+    # The quotation itemizes some RFQ lines but not all: its total is not comparable, so it gets
+    # no score and cannot be recommended (never silently ranked as if it covered everything).
+    PARTIAL_LINE_COVERAGE = "partial_line_coverage"
+    QUANTITY_DIFFERS_FROM_REQUEST = "quantity_differs_from_request"  # informational
+    UNIT_DIFFERS_FROM_REQUEST = "unit_differs_from_request"  # informational
 
 
 class Criteria(InputModel):
@@ -76,6 +81,7 @@ class SourceValues(_Out):
     currency: str
     total_amount: Decimal
     lead_time_days: int | None
+    quoted_on: date | None = None
     valid_until: date | None
     payment_terms: str | None
 
@@ -86,6 +92,8 @@ class LinePrice(_Out):
     quantity: Decimal
     unit: str | None
     unit_price: Decimal | None
+    quoted_quantity: Decimal | None = None
+    quoted_unit: str | None = None
 
 
 class EntryResult(_Out):
@@ -95,6 +103,7 @@ class EntryResult(_Out):
     supplier_id: uuid.UUID
     supplier_name: str
     supplier_status: SupplierStatus
+    quotation_reference: str | None = None
     source: SourceValues
     price_score: Decimal | None
     lead_time_score: Decimal | None

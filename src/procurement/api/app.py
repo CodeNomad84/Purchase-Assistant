@@ -19,6 +19,7 @@ from procurement.api import (
     imports,
     organization,
     platform,
+    quotations,
     search,
     v1,
 )
@@ -61,6 +62,8 @@ _STATUS = {
     ErrorCode.ORGANIZATION_CONFLICT: 409,
     ErrorCode.COMPARISON_CONFLICT: 409,
     ErrorCode.NOT_RECOMMENDABLE: 409,
+    ErrorCode.QUOTATION_INVALID: 422,
+    ErrorCode.QUOTATION_CONFLICT: 409,
     ErrorCode.APPROVAL_INVALID_STATE: 409,
     ErrorCode.APPROVAL_NOT_ELIGIBLE: 403,
     ErrorCode.DUPLICATE_DECISION: 409,
@@ -116,6 +119,7 @@ def create_app(
     app.include_router(platform.router)
     app.include_router(comparison.router)
     app.include_router(approval.router)
+    app.include_router(quotations.router)
 
     @app.exception_handler(AppError)
     async def _app_error(_: Request, exc: AppError) -> JSONResponse:

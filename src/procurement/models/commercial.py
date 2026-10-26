@@ -13,6 +13,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -46,6 +47,9 @@ class Quote(Base):
     status: Mapped[QuoteStatus] = mapped_column(
         enum_type(QuoteStatus, "quote_status"), default=QuoteStatus.RECEIVED
     )
+    # The supplier's own quotation number. Set once at creation and never edited; NULL only for
+    # rows that predate quotation management.
+    quotation_reference: Mapped[str | None] = mapped_column(String(100))
     created_at: Mapped[datetime] = created_at_col()
     updated_at: Mapped[datetime] = updated_at_col()
 
@@ -59,6 +63,18 @@ class Quote(Base):
         UniqueConstraint("organization_id", "id"),
         UniqueConstraint("organization_id", "inquiry_id", "supplier_id"),
         Index("ix_quotes_org_supplier", "organization_id", "supplier_id"),
+        Index(
+            "uq_quotes_org_supplier_reference",
+            "organization_id",
+            "supplier_id",
+            text("lower(quotation_reference)"),
+            unique=True,
+            postgresql_where=text("quotation_reference IS NOT NULL"),
+        ),
+        CheckConstraint(
+            "quotation_reference IS NULL OR length(trim(quotation_reference)) > 0",
+            name="quotation_reference_not_blank",
+        ),
     )
 
 
@@ -75,6 +91,7 @@ class QuoteRevision(Base):
     currency: Mapped[str] = mapped_column(String(3))
     total_amount: Mapped[Decimal] = mapped_column(Numeric(MONEY_PRECISION, MONEY_SCALE))
     lead_time_days: Mapped[int | None] = mapped_column(Integer)
+    quoted_on: Mapped[date | None]  # the date printed on the supplier's quotation
     valid_until: Mapped[date | None]
     payload: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default="{}")
     created_at: Mapped[datetime] = created_at_col()
@@ -97,6 +114,10 @@ class QuoteRevision(Base):
             "lead_time_days IS NULL OR lead_time_days >= 0", name="lead_time_non_negative"
         ),
         CheckConstraint(f"currency {CURRENCY_FORMAT}", name="currency_format"),
+        CheckConstraint(
+            "quoted_on IS NULL OR valid_until IS NULL OR valid_until >= quoted_on",
+            name="validity_not_before_quote_date",
+        ),
     )
 
 

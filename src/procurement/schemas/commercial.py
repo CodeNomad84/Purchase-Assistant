@@ -22,6 +22,7 @@ class QuoteRevisionCreate(InputModel):
     currency: CurrencyCode
     total_amount: Money
     lead_time_days: int | None = None
+    quoted_on: date | None = None
     valid_until: date | None = None
     source_document_id: uuid.UUID | None = None
     payload: dict[str, Any] = Field(default_factory=dict)
@@ -30,12 +31,14 @@ class QuoteRevisionCreate(InputModel):
 class QuoteCreate(InputModel):
     inquiry_id: uuid.UUID
     supplier_id: uuid.UUID
+    quotation_reference: str | None = None
     first_revision: QuoteRevisionCreate
 
 
 class QuoteRead(TimestampedOutput):
     inquiry_id: uuid.UUID
     supplier_id: uuid.UUID
+    quotation_reference: str | None
     status: QuoteStatus
 
 
@@ -45,6 +48,7 @@ class QuoteRevisionRead(TimestampedOutput):
     currency: str
     total_amount: Decimal
     lead_time_days: int | None
+    quoted_on: date | None
     valid_until: date | None
     payload: dict[str, Any]
 
