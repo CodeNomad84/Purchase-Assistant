@@ -19,6 +19,7 @@ from procurement.api import (
     imports,
     organization,
     platform,
+    quotation_imports,
     quotations,
     search,
     v1,
@@ -120,6 +121,7 @@ def create_app(
     app.include_router(comparison.router)
     app.include_router(approval.router)
     app.include_router(quotations.router)
+    app.include_router(quotation_imports.router)
 
     @app.exception_handler(AppError)
     async def _app_error(_: Request, exc: AppError) -> JSONResponse:

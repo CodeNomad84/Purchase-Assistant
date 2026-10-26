@@ -48,17 +48,32 @@ class RevisionDraft:
     def fingerprint(self) -> str:
         """Identity of the commercial content only (provenance and revision reason excluded), so
         re-importing the same quotation is recognised as unchanged."""
+        lines = [
+            [
+                ln["line_number"],
+                _canonical(ln["quantity"]),
+                (ln.get("unit") or "").casefold(),
+                _canonical(ln["unit_price"]),
+                _canonical(ln["line_total"]),
+            ]
+            for ln in self.payload.get("lines") or []
+        ]
         return payload_digest(
             {
                 "currency": self.currency,
-                "total": str(self.total_amount),
+                "total": _canonical(self.total_amount),
                 "lead": self.lead_time_days,
                 "quoted_on": self.quoted_on,
                 "valid_until": self.valid_until,
                 "payment_terms": self.payload.get("payment_terms"),
-                "lines": self.payload.get("lines"),
+                "lines": lines,
             }
         )
+
+
+def _canonical(value: Decimal | str) -> str:
+    """'100', '100.0' and '100.000000' are the same quantity."""
+    return format(Decimal(value).normalize(), "f")
 
 
 def line_total(quantity: Decimal, unit_price: Decimal) -> Decimal:

@@ -59,6 +59,18 @@ def _invalid(exc: QuotationRuleError) -> AppError:
     return AppError(ErrorCode.QUOTATION_INVALID, f"{exc.message}{where}")
 
 
+def revision_draft(rev: QuoteRevision) -> RevisionDraft:
+    """The commercial content of a stored revision, for fingerprint comparison."""
+    return RevisionDraft(
+        currency=rev.currency,
+        total_amount=rev.total_amount,
+        lead_time_days=rev.lead_time_days,
+        quoted_on=rev.quoted_on,
+        valid_until=rev.valid_until,
+        payload=rev.payload,
+    )
+
+
 class QuotationService:
     def __init__(self, session: AsyncSession, principal: Principal) -> None:
         self._s = session
@@ -286,7 +298,7 @@ class QuotationService:
                 f"{body.expected_revision}). Reload and try again.",
             )
         draft = self._draft(body, await self._inquiry_lines(inquiry.id), source, body.reason)
-        previous = self._draft_of(latest)
+        previous = revision_draft(latest)
         if require_change and previous.fingerprint() == draft.fingerprint():
             raise AppError(
                 ErrorCode.QUOTATION_INVALID,
@@ -299,11 +311,6 @@ class QuotationService:
             "quotation.revised", quote_id, inquiry, supplier, revision, draft, source, body.reason
         )
         return locked
-
-    # ------------------------------------------------------------------ queries used by import
-    async def latest_draft(self, quote_id: uuid.UUID) -> tuple[RevisionDraft, int] | None:
-        latest = await self._repo.latest_revision(quote_id)
-        return None if latest is None else (self._draft_of(latest), latest.revision_number)
 
     # ------------------------------------------------------------------ internals
     def _draft(
@@ -330,17 +337,6 @@ class QuotationService:
             valid_until=draft.valid_until,
             source_document_id=document_id,
             payload=draft.payload,
-        )
-
-    @staticmethod
-    def _draft_of(rev: QuoteRevision) -> RevisionDraft:
-        return RevisionDraft(
-            currency=rev.currency,
-            total_amount=rev.total_amount,
-            lead_time_days=rev.lead_time_days,
-            quoted_on=rev.quoted_on,
-            valid_until=rev.valid_until,
-            payload=rev.payload,
         )
 
     @staticmethod

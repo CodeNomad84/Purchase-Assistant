@@ -119,7 +119,9 @@ class Analysis:
     names_by_id: dict[uuid.UUID, str]
 
 
-def _parse(path: Path, kind: FileKind, sha: str, name: str, options: ParseOptions) -> ParseResult:
+def parse_file(
+    path: Path, kind: FileKind, sha: str, name: str, options: ParseOptions
+) -> ParseResult:
     if kind is FileKind.CSV:
         parser: Any = csv_parser.CsvParser()
     elif kind is FileKind.XLSX:
@@ -156,7 +158,7 @@ class ImportService:
                     (SourceDocument.organization_id == ImportJob.organization_id)
                     & (SourceDocument.id == ImportJob.source_document_id),
                 )
-                .where(ImportJob.organization_id == self._org)
+                .where(ImportJob.organization_id == self._org, ImportJob.target == TARGET)
                 .order_by(ImportJob.created_at.desc())
                 .limit(50)
             )
@@ -399,7 +401,9 @@ class ImportService:
             await self._s.execute(
                 select(ImportJob)
                 .where(
-                    ImportJob.organization_id == self._org, ImportJob.source_document_id == doc_id
+                    ImportJob.organization_id == self._org,
+                    ImportJob.source_document_id == doc_id,
+                    ImportJob.target == TARGET,
                 )
                 .order_by(ImportJob.created_at.desc())
                 .limit(1)
@@ -410,7 +414,9 @@ class ImportService:
         self, job_id: uuid.UUID, lock: bool = False
     ) -> tuple[ImportJob, SourceDocument]:
         stmt = select(ImportJob).where(
-            ImportJob.organization_id == self._org, ImportJob.id == job_id
+            ImportJob.organization_id == self._org,
+            ImportJob.id == job_id,
+            ImportJob.target == TARGET,
         )
         if lock:
             stmt = stmt.with_for_update()
@@ -497,7 +503,7 @@ class ImportService:
         options: ParseOptions,
         mapping_override: dict[str, str] | None,
     ) -> Analysis:
-        parse = await asyncio.to_thread(_parse, path, kind, doc.sha256, doc.origin_ref, options)
+        parse = await asyncio.to_thread(parse_file, path, kind, doc.sha256, doc.origin_ref, options)
         records: list[RawRecord] = parse.records
         file_errors = list(parse.errors)
         failed = parse.status in _PARSE_FAILURES
