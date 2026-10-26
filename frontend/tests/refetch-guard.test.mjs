@@ -6,7 +6,13 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-const pages = ["catalog/page.tsx", "catalog/[id]/page.tsx", "upload/page.tsx"];
+const pages = [
+  "catalog/page.tsx",
+  "catalog/[id]/page.tsx",
+  "upload/page.tsx",
+  "admin/members/page.tsx",
+  "admin/platform/page.tsx",
+];
 const read = (p) => readFileSync(fileURLToPath(new URL(`../src/app/${p}`, import.meta.url)), "utf8");
 
 for (const page of pages) {

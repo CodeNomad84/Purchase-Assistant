@@ -52,6 +52,7 @@ export interface AuthSession {
   login_available: boolean;
   dev_auth_enabled: boolean;
   user: { email: string; display_name: string } | null;
+  is_platform_admin: boolean;
   organization: AuthOrganization | null;
   organizations: AuthOrganization[];
   needs_organization: boolean;
@@ -425,4 +426,46 @@ export interface HistoryItem {
   error_codes: string[];
   cache_key: string;
   run_count_for_query: number;
+}
+
+export interface RoleRef {
+  id: string;
+  name: string;
+}
+
+export interface Member {
+  user_id: string;
+  email: string;
+  display_name: string;
+  status: "active" | "deactivated";
+  job_title: string | null;
+  department: string | null;
+  roles: RoleRef[];
+  signed_in_before: boolean;
+  created_at: string;
+  deactivated_at: string | null;
+}
+
+export interface RoleInfo {
+  id: string;
+  name: string;
+  description: string | null;
+  template_key: string | null;
+  permissions: string[];
+  member_count: number;
+}
+
+export interface RolesOverview {
+  roles: RoleInfo[];
+  permissions: { code: string; description: string | null }[];
+}
+
+export interface PlatformOrganization {
+  id: string;
+  name: string;
+  slug: string;
+  status: "active" | "suspended";
+  active_members: number;
+  active_admins: number;
+  created_at: string;
 }

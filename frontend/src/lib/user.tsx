@@ -12,6 +12,7 @@ import {
   type AuthOrganization,
   type AuthSession,
   type DevUser,
+  type Me,
 } from "@/lib/api";
 
 const STORAGE_KEY = "dev-user-email";
@@ -42,6 +43,9 @@ interface UserState {
   logout: () => Promise<void>;
   selectOrganization: (id: string) => Promise<void>;
   authError: string | null;
+  /** Live server-side permissions of the active organization (UI hint only; the API enforces). */
+  permissions: string[];
+  isPlatformAdmin: boolean;
 }
 
 const UserContext = createContext<UserState>({
@@ -59,6 +63,8 @@ const UserContext = createContext<UserState>({
   logout: async () => {},
   selectOrganization: async () => {},
   authError: null,
+  permissions: [],
+  isPlatformAdmin: false,
 });
 
 function readStored(): string | null {
@@ -97,6 +103,7 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
   const [devEmail, setDevEmail] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [permissions, setPermissions] = useState<string[]>([]);
 
   const applySession = useCallback((s: AuthSession) => {
     setSession(s);
@@ -171,6 +178,24 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
     [applySession],
   );
 
+  // Permissions are only used to decide which navigation entries to offer; every API call is
+  // authorized again on the server.
+  const identityEmail = session?.authenticated ? session.user?.email : devEmail;
+  const orgId = session?.organization?.id ?? null;
+  useEffect(() => {
+    if (!loaded || !identityEmail) {
+      setPermissions([]);
+      return;
+    }
+    let cancelled = false;
+    apiGet<Me>("/api/v1/me", identityEmail)
+      .then((me) => !cancelled && setPermissions(me.permissions))
+      .catch(() => !cancelled && setPermissions([]));
+    return () => {
+      cancelled = true;
+    };
+  }, [loaded, identityEmail, orgId]);
+
   const select = useCallback((next: string) => {
     setDevEmail(next);
     writeStored(next);
@@ -210,8 +235,10 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
       logout,
       selectOrganization,
       authError,
+      permissions,
+      isPlatformAdmin: !!session?.is_platform_admin,
     };
-  }, [session, devUsers, devEmail, loaded, authError, select, login, logout, selectOrganization]);
+  }, [session, devUsers, devEmail, loaded, authError, permissions, select, login, logout, selectOrganization]);
 
   return <UserContext.Provider value={value}>{children}</UserContext.Provider>;
 }

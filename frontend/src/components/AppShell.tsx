@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { useI18n } from "@/lib/i18n";
 import { parseLocale } from "@/lib/locale";
@@ -109,8 +109,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
 function Shell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const { users, current, select, devAuth, organization, organizations, logout, selectOrganization } =
-    useUser();
+  const router = useRouter();
+  const {
+    users,
+    current,
+    select,
+    devAuth,
+    organization,
+    organizations,
+    logout,
+    selectOrganization,
+    permissions,
+    isPlatformAdmin,
+  } = useUser();
   const [signingOut, setSigningOut] = useState(false);
   const [open, setOpen] = useState(false);
   const { t: m, personal, setPersonal, org } = useI18n();
@@ -123,11 +134,23 @@ function Shell({ children }: { children: React.ReactNode }) {
     { href: "/review", label: m.nav.review, enabled: false },
     { href: "/history", label: m.nav.history, enabled: true },
     { href: "/settings", label: m.nav.settings, enabled: true },
-  ];
+    {
+      href: "/admin/members",
+      label: m.nav.members,
+      enabled: true,
+      hidden: !permissions.includes("organization.members.read"),
+    },
+    { href: "/admin/platform", label: m.nav.platform, enabled: true, hidden: !isPlatformAdmin },
+  ].filter((item) => !("hidden" in item && item.hidden));
+  const platformOnly = isPlatformAdmin && !organization;
+  const visibleNav = platformOnly ? NAV.filter((item) => item.href === "/admin/platform") : NAV;
+  useEffect(() => {
+    if (platformOnly && pathname !== "/admin/platform") router.replace("/admin/platform");
+  }, [platformOnly, pathname, router]);
 
   const nav = (
     <nav aria-label={m.app.primaryNav} className="flex flex-col gap-1 p-3">
-      {NAV.map((item) =>
+      {visibleNav.map((item) =>
         item.enabled ? (
           <Link
             key={item.href}

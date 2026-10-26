@@ -44,7 +44,7 @@ test("Persian stays available and right-to-left", () => {
 });
 
 test("every UI message section keeps the same shape in English and Persian", () => {
-  for (const section of ["app", "nav", "upload", "catalog", "errors"]) {
+  for (const section of ["app", "nav", "upload", "catalog", "errors", "admin", "platform"]) {
     // upload.issues / upload.flags are intentionally empty in English (server text is English).
     const strip = (o) => Object.fromEntries(Object.entries(o).filter(([k]) => k !== "issues" && k !== "flags"));
     const [a, b] = section === "upload" ? [strip(fa.upload), strip(en.upload)] : [fa[section], en[section]];
