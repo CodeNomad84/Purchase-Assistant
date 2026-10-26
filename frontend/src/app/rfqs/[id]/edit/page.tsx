@@ -19,6 +19,8 @@ export default function EditRfqPage() {
   const router = useRouter();
   const [rfq, setRfq] = useState<Rfq | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Shown here, not in the form: the form re-mounts with the fresh version after a conflict.
+  const [conflict, setConflict] = useState(false);
 
   const load = useCallback(() => {
     if (!email) return;
@@ -51,13 +53,21 @@ export default function EditRfqPage() {
         </Link>
         <h1 className="mt-1 text-2xl font-semibold">{m.form.titleEdit}</h1>
       </div>
+      {conflict && (
+        <p role="alert" data-testid="rfq-conflict" className="rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+          {m.form.conflict}
+        </p>
+      )}
       <RfqForm
         key={rfq.version}
         mode="edit"
         email={email}
         current={rfq}
         onSaved={(r) => router.push(`/rfqs/${r.id}`)}
-        onConflict={load}
+        onConflict={() => {
+          setConflict(true);
+          load();
+        }}
       />
     </div>
   );

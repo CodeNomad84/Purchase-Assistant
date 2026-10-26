@@ -59,6 +59,8 @@ USERS = [
     "admin@demo.example",  # demo Organization Admin
     "platform@ops.example",  # platform administrator, member of no organization
     "newhire@demo.example",  # invited by the browser suite
+    "requester@demo.example",  # Department Requester
+    "requester2@demo.example",  # another Department Requester (cannot touch the first one's drafts)
     "pm@demo.example",  # Procurement Manager (reviewer)
     "fin@demo.example",  # Finance / Budget Approver (reviewer)
 ]
@@ -178,6 +180,8 @@ async def _seed_workflow(s: AsyncSession, org_id: uuid.UUID) -> None:
     for email, role in (
         ("pm@demo.example", "Procurement Manager"),
         ("fin@demo.example", "Finance / Budget Approver"),
+        ("requester@demo.example", "Department Requester"),
+        ("requester2@demo.example", "Department Requester"),
     ):
         user = User(email=email, display_name=email.split("@")[0].upper())
         s.add(user)

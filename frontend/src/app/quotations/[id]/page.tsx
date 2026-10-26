@@ -24,6 +24,7 @@ export default function QuotationDetailPage() {
   const [options, setOptions] = useState<QuotationOptions | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [conflict, setConflict] = useState(false);
   const canManage = permissions.includes("quote.manage");
   const numberFormat = org?.settings.number_format ?? "locale";
   const num = (n: string | number) => localizeDigits(String(n), locale);
@@ -174,6 +175,11 @@ export default function QuotationDetailPage() {
           {notice}
         </p>
       )}
+      {conflict && (
+        <p role="alert" data-testid="quotation-conflict" className="rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+          {m.form.conflict}
+        </p>
+      )}
       {!canManage && (
         <p role="note" className="rounded border border-slate-200 bg-slate-50 p-3 text-sm">
           {d.readOnly}
@@ -204,9 +210,13 @@ export default function QuotationDetailPage() {
             current={quote}
             onSaved={(q) => {
               setQuote(q);
+              setConflict(false);
               setNotice(d.saved);
             }}
-            onConflict={load}
+            onConflict={() => {
+              setConflict(true);
+              load();
+            }}
           />
         </section>
       )}
