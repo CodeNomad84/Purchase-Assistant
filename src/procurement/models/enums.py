@@ -14,6 +14,34 @@ class MembershipStatus(StrEnum):
     DEACTIVATED = "deactivated"
 
 
+class ComparisonStatus(StrEnum):
+    """A comparison is DRAFT until a recommendation is recorded. Neither state is an approval."""
+
+    DRAFT = "draft"
+    RECOMMENDED = "recommended"
+
+
+class ApprovalRequestStatus(StrEnum):
+    PENDING = "pending"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    CHANGES_REQUESTED = "changes_requested"
+    SUPERSEDED = "superseded"
+
+
+class ApprovalStepStatus(StrEnum):
+    WAITING = "waiting"  # an earlier stage has not completed
+    ACTIVE = "active"
+    APPROVED = "approved"
+    CLOSED = "closed"  # the request ended (rejected / changes requested / superseded) first
+
+
+class StepDecision(StrEnum):
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    CHANGES_REQUESTED = "changes_requested"
+
+
 class SupplierStatus(StrEnum):
     """Discovery or import never produces APPROVED; that requires an explicit approval workflow."""
 
