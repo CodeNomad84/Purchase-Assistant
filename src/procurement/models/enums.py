@@ -188,3 +188,35 @@ class AvailabilityStatus(StrEnum):
     UNAVAILABLE = "unavailable"
     UNKNOWN = "unknown"
     STALE = "stale"
+
+
+class SalesRequestOrigin(StrEnum):
+    """Where a customer request came from. All three converge on one canonical record."""
+
+    EMAIL = "email"
+    MANUAL = "manual"
+    INTERNAL = "internal"
+
+
+class SalesRequestStatus(StrEnum):
+    """Customer-request lifecycle (transition rules: services/sales/lifecycle.py)."""
+
+    DRAFT = "draft"
+    OPEN = "open"
+    SENT = "sent"
+    ACCEPTED = "accepted"
+    REJECTED = "rejected"
+    CLOSED = "closed"
+    CANCELLED = "cancelled"
+
+
+class CustomerQuoteStatus(StrEnum):
+    """A quotation we send a customer. Content lives in immutable revisions."""
+
+    DRAFT = "draft"
+    READY = "ready"
+    SENT = "sent"
+    ACCEPTED = "accepted"
+    REJECTED = "rejected"
+    EXPIRED = "expired"
+    SUPERSEDED = "superseded"

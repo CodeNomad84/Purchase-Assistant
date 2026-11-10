@@ -31,6 +31,7 @@ from procurement.models.legacy import LegacyImportRecord, SupplierReviewCandidat
 from procurement.models.platform import AuditLog, OutboxEvent, PlatformAuditEvent
 from procurement.models.product import HistoricalQuote, Product, ProductAlias, SupplierProduct
 from procurement.models.review import ImportJob, InquiryApproval
+from procurement.models.sales import Customer, CustomerQuote, CustomerQuoteRevision, SalesRequest
 from procurement.models.search import AvailabilityCheck, SearchCache, SearchCacheResult
 from procurement.models.workflow import (
     ApprovalPolicy,
@@ -53,6 +54,9 @@ __all__ = [
     "AvailabilityCheck",
     "Comparison",
     "ComparisonEntry",
+    "Customer",
+    "CustomerQuote",
+    "CustomerQuoteRevision",
     "ExtractionRun",
     "HistoricalQuote",
     "ImportJob",
@@ -74,6 +78,7 @@ __all__ = [
     "QuoteRevision",
     "Role",
     "RolePermission",
+    "SalesRequest",
     "SearchCache",
     "SearchCacheResult",
     "SourceDocument",

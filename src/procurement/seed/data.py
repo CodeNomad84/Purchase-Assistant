@@ -35,9 +35,20 @@ ROLES = {
         "search.run",
         "inquiry.read",
         "inquiry.manage",
+        "customer.read",
+        "customer.manage",
+        "customer_quote.read",
+        "customer_quote.manage",
         *_WORKFLOW,
     ],
-    "viewer": ["catalog.read", "inquiry.read", "comparison.read", "quote.read"],
+    "viewer": [
+        "catalog.read",
+        "inquiry.read",
+        "comparison.read",
+        "quote.read",
+        "customer.read",
+        "customer_quote.read",
+    ],
 }
 ADMIN_USER = ("admin@demo.example", "Alex Admin (Organization Admin)")
 USERS = [  # email, display name, role
@@ -305,4 +316,155 @@ INQUIRIES = [
 SAMPLE_SEARCH = [
     ("hex bolt m10x50 a2", "brandt", "p/hb-m10-50", D("0.3100"), "EUR", D("500"), 7),
     ("hex bolt m10x50 a2", "sunrise", "listing/m10x50-a2", D("0.1900"), "USD", D("2000"), 35),
+]
+
+
+@dataclass(frozen=True)
+class Cust:
+    key: str
+    name: str
+    contact_name: str
+    email: str
+    phone: str
+    country_code: str
+    currency: str
+    notes: str
+
+
+# ``aras`` is deliberately Persian: it proves the RTL path (shaping, bidi, font) end to end.
+CUSTOMERS = [
+    Cust(
+        "aras",
+        "شرکت صنایع آرس",
+        "رضا احمدی",
+        "reza.ahmadi@aras.example",
+        "+98 21 5555 0101",
+        "IR",
+        "EUR",
+        "Persian-language customer; quotations are issued in Persian. (DEMO)",
+    ),
+    Cust(
+        "northgate",
+        "Northgate Facilities Ltd",
+        "James Whitfield",
+        "james.whitfield@northgate.example",
+        "+44 20 5555 0188",
+        "GB",
+        "GBP",
+        "Facilities maintenance contractor; annual shutdown orders. (DEMO)",
+    ),
+    Cust(
+        "delta",
+        "Delta Food Processing",
+        "Marta Nowak",
+        "marta.nowak@delta-food.example",
+        "+48 22 555 0142",
+        "PL",
+        "EUR",
+        "Food-processing plant; seasonal spares. (DEMO)",
+    ),
+]
+
+
+@dataclass(frozen=True)
+class Sale:
+    ref: str
+    customer: str  # Cust.key
+    title: str
+    description: str
+    status: str  # SalesRequestStatus
+    origin: str  # SalesRequestOrigin
+    currency: str
+    days_ago: int
+
+
+SALES_REQUESTS = [
+    Sale(
+        "SR-2026-0201",
+        "northgate",
+        "Pump overhaul kits",
+        "Annual shutdown: seal kits and filter elements for the boiler feed pumps. (DEMO)",
+        "open",
+        "email",
+        "GBP",
+        12,
+    ),
+    Sale(
+        "SR-2026-0202",
+        "delta",
+        "Conveyor line spares",
+        "Belt and roller replacement for line 3 after the summer peak. (DEMO)",
+        "draft",
+        "manual",
+        "EUR",
+        3,
+    ),
+    Sale(
+        "SR-2026-0203",
+        "aras",
+        "قطعات یدکی خط تولید",
+        "درخواست مشتری برای کیت‌های آب‌بندی و المنت فیلتر خط تولید. (DEMO)",
+        "sent",
+        "manual",
+        "EUR",
+        7,
+    ),
+]
+
+
+@dataclass(frozen=True)
+class CustQuote:
+    ref: str
+    request: str  # Sale.ref
+    status: str  # CustomerQuoteStatus
+    currency: str
+    days_ago: int  # when it was quoted
+    valid_in_days: int  # validity date relative to the seeding day
+    lines: list[tuple[str, str, str, str]]  # description, quantity, unit, unit_price
+    terms: str | None = None
+    notes: str | None = None
+
+
+CUSTOMER_QUOTES = [
+    CustQuote(
+        "CQ-2026-0301",
+        "SR-2026-0201",
+        "ready",
+        "GBP",
+        10,
+        21,
+        [
+            ("Hydraulic seal kit HS-12 (OEM)", "6", "set", "412.5000"),
+            ("Filter element FL-10", "12", "pcs", "38.9000"),
+        ],
+        terms="Payment 30 days net. Delivery ex works, 10 working days.",
+        notes="Prices held for the shutdown window. (DEMO)",
+    ),
+    CustQuote(
+        "CQ-2026-0302",
+        "SR-2026-0202",
+        "draft",
+        "EUR",
+        2,
+        30,
+        [
+            ("Conveyor belt 800 mm, 3-ply", "40", "m", "27.4000"),
+            ("Roller 50 mm, galvanised", "60", "pcs", "9.1500"),
+        ],
+        terms="Offer valid 30 days. Transport not included.",
+    ),
+    CustQuote(
+        "CQ-2026-0303",
+        "SR-2026-0203",
+        "sent",
+        "EUR",
+        6,
+        24,
+        [
+            ("کیت آب‌بندی هیدرولیک HS-12", "6", "ست", "385.0000"),
+            ("المنت فیلتر FL-10", "12", "عدد", "36.5000"),
+        ],
+        terms="پرداخت ۳۰ روز پس از تحویل. حمل و نقل به عهده خریدار است.",
+        notes="قیمت‌ها بر اساس نرخ ارز روز صدور پیشنهاد است. (DEMO)",
+    ),
 ]

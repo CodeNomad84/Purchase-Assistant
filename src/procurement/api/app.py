@@ -22,6 +22,7 @@ from procurement.api import (
     quotation_imports,
     quotations,
     rfqs,
+    sales,
     search,
     v1,
 )
@@ -69,6 +70,9 @@ _STATUS = {
     ErrorCode.RFQ_INVALID: 422,
     ErrorCode.RFQ_INVALID_STATE: 409,
     ErrorCode.RFQ_CONFLICT: 409,
+    ErrorCode.SALES_INVALID: 422,
+    ErrorCode.SALES_INVALID_STATE: 409,
+    ErrorCode.SALES_CONFLICT: 409,
     ErrorCode.APPROVAL_INVALID_STATE: 409,
     ErrorCode.APPROVAL_NOT_ELIGIBLE: 403,
     ErrorCode.DUPLICATE_DECISION: 409,
@@ -112,6 +116,9 @@ def create_app(
         allow_credentials=True,  # session cookie; origins are an explicit list, never "*"
         allow_methods=["GET", "POST", "PUT"],
         allow_headers=["X-Dev-User", "Content-Type", "X-CSRF-Token", "Idempotency-Key"],
+        # The download menu names saved files after the server's header; a cross-origin browser
+        # can only read it when it is explicitly exposed.
+        expose_headers=["Content-Disposition"],
     )
     app.include_router(health.router)
     app.include_router(auth.router)
@@ -127,6 +134,7 @@ def create_app(
     app.include_router(quotations.router)
     app.include_router(quotation_imports.router)
     app.include_router(rfqs.router)
+    app.include_router(sales.router)
 
     @app.exception_handler(AppError)
     async def _app_error(_: Request, exc: AppError) -> JSONResponse:

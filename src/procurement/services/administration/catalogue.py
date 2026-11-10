@@ -35,6 +35,11 @@ PERMISSIONS: dict[str, str] = {
     "approval.submit": "Submit a comparison recommendation for review",
     "approval.review": "Decide on approval steps assigned to the user's roles",
     "approval.read_all": "View every approval request in the organization",
+    "customer.read": "View customers and their details",
+    "customer.manage": "Create and edit customers",
+    "customer_quote.read": "View sales requests and customer quotations",
+    "customer_quote.manage": "Create, edit and prepare customer quotations",
+    "customer_quote.send": "Send a customer quotation (human approval)",
 }
 
 # Permissions that let a holder change who can do what. A role carrying any of them can only be
@@ -72,7 +77,15 @@ ROLE_TEMPLATES: tuple[RoleTemplate, ...] = (
         "executive_approver",
         "CEO / Executive Approver",
         "Final approval authority over recommendations routed to executives.",
-        (*_READ, "approval.review", "approval.read_all", "inquiry.approve"),
+        (
+            *_READ,
+            "approval.review",
+            "approval.read_all",
+            "inquiry.approve",
+            "customer.read",
+            "customer_quote.read",
+            "customer_quote.send",
+        ),
     ),
     RoleTemplate(
         "procurement_manager",
@@ -90,6 +103,11 @@ ROLE_TEMPLATES: tuple[RoleTemplate, ...] = (
             "approval.read_all",
             "inquiry.approve",
             "organization.members.read",
+            "customer.read",
+            "customer.manage",
+            "customer_quote.read",
+            "customer_quote.manage",
+            "customer_quote.send",
         ),
     ),
     RoleTemplate(
@@ -104,19 +122,23 @@ ROLE_TEMPLATES: tuple[RoleTemplate, ...] = (
             "inquiry.manage",
             "comparison.manage",
             "approval.submit",
+            "customer.read",
+            "customer.manage",
+            "customer_quote.read",
+            "customer_quote.manage",
         ),
     ),
     RoleTemplate(
         "department_requester",
         "Department Requester",
         "Raises requests and follows their status.",
-        (*_READ, "inquiry.manage", "approval.submit"),
+        (*_READ, "inquiry.manage", "approval.submit", "customer.read", "customer_quote.read"),
     ),
     RoleTemplate(
         "finance_approver",
         "Finance / Budget Approver",
         "Reviews budget impact of recommendations.",
-        (*_READ, "approval.review"),
+        (*_READ, "approval.review", "customer.read", "customer_quote.read"),
     ),
     RoleTemplate(
         "logistics",
@@ -128,7 +150,7 @@ ROLE_TEMPLATES: tuple[RoleTemplate, ...] = (
         "quality_reviewer",
         "Quality / Technical Reviewer",
         "Reviews technical and quality suitability of supplied items.",
-        (*_READ, "approval.review"),
+        (*_READ, "approval.review", "customer.read", "customer_quote.read"),
     ),
     RoleTemplate(
         "legal_compliance",
@@ -140,13 +162,26 @@ ROLE_TEMPLATES: tuple[RoleTemplate, ...] = (
         "supplier_manager",
         "Supplier Manager",
         "Maintains supplier records and eligibility.",
-        (*_READ, "catalog.import", "search.run", "approval.review"),
+        (
+            *_READ,
+            "catalog.import",
+            "search.run",
+            "approval.review",
+            "customer.read",
+            "customer_quote.read",
+        ),
     ),
     RoleTemplate(
         "auditor",
         "Auditor / Read-only",
         "Read-only visibility, including all approval history.",
-        (*_READ, "approval.read_all", "organization.members.read"),
+        (
+            *_READ,
+            "approval.read_all",
+            "organization.members.read",
+            "customer.read",
+            "customer_quote.read",
+        ),
     ),
 )
 

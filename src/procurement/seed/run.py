@@ -24,6 +24,9 @@ from procurement.db.session import create_engine, create_sessionmaker
 from procurement.models import (
     AuditLog,
     AvailabilityCheck,
+    Customer,
+    CustomerQuote,
+    CustomerQuoteRevision,
     HistoricalQuote,
     Inquiry,
     InquiryApproval,
@@ -34,6 +37,7 @@ from procurement.models import (
     Product,
     Role,
     RolePermission,
+    SalesRequest,
     SearchCache,
     SearchCacheResult,
     SourceDocument,
@@ -44,16 +48,21 @@ from procurement.models import (
 )
 from procurement.models.enums import (
     AvailabilityStatus,
+    CustomerQuoteStatus,
     DocumentStatus,
     InquiryReviewStatus,
     InquiryStatus,
     ReviewDecision,
+    SalesRequestOrigin,
+    SalesRequestStatus,
     SearchKind,
     SearchStatus,
     SupplierStatus,
 )
+from procurement.schemas.sales import CustomerQuoteRevisionCreate, QuoteLineIn
 from procurement.seed import data
 from procurement.services.administration.catalogue import ORG_ADMIN_KEY, sync_role_templates
+from procurement.services.sales.domain import revision_payload
 
 logger = logging.getLogger(__name__)
 NAMESPACE = uuid.UUID("6f1c2f0e-6a52-4a5c-9d67-0c3f5b2b9d11")
@@ -137,6 +146,176 @@ async def _seed_admin(session: AsyncSession, org_id: uuid.UUID) -> None:
         await session.flush()
 
 
+async def _seed_sales(session: AsyncSession, org_id: uuid.UUID, buyer: uuid.UUID) -> None:
+    """Demo customers, sales requests and customer quotations (skipped once any exist)."""
+    # Guard on the demo rows themselves, not on "any customer": a real pilot database may already
+    # contain hand-entered customers and still needs the sales demo data.
+    demo_customer = sid("customer", data.CUSTOMERS[0].key)
+    present = (
+        await session.execute(
+            select(Customer.id).where(
+                Customer.organization_id == org_id, Customer.id == demo_customer
+            )
+        )
+    ).first()
+    if present:
+        return
+    now = utcnow()
+    # Sales layer (M4): customers, their requests and our quotations. One customer is Persian so
+    # the RTL document path (shaping, bidi, bundled font) is exercised by the demo data as well.
+    customers: dict[str, uuid.UUID] = {}
+    for c in data.CUSTOMERS:
+        customers[c.key] = sid("customer", c.key)
+        session.add(
+            Customer(
+                id=customers[c.key],
+                organization_id=org_id,
+                name=c.name,
+                normalized_name=normalize_name(c.name),
+                contact_name=c.contact_name,
+                email=c.email,
+                phone=c.phone,
+                country_code=c.country_code,
+                currency=c.currency,
+                notes=c.notes,
+                is_demo=True,
+            )
+        )
+    await session.flush()
+
+    sales_requests: dict[str, uuid.UUID] = {}
+    for r in data.SALES_REQUESTS:
+        request_id = sid("sales_request", r.ref)
+        sales_requests[r.ref] = request_id
+        created = now - timedelta(days=r.days_ago)
+        session.add(
+            SalesRequest(
+                id=request_id,
+                organization_id=org_id,
+                customer_id=customers[r.customer],
+                reference=r.ref,
+                title=r.title,
+                description=r.description,
+                origin=SalesRequestOrigin(r.origin),
+                status=SalesRequestStatus(r.status),
+                currency=r.currency,
+                is_demo=True,
+                created_at=created,
+                updated_at=created,
+            )
+        )
+        session.add(
+            AuditLog(
+                id=sid("audit", r.ref, "created"),
+                organization_id=org_id,
+                actor_user_id=buyer,
+                action="sales.request_created",
+                entity_type="sales_request",
+                entity_id=request_id,
+                details={"reference": r.ref, "demo": True},
+                created_at=created,
+            )
+        )
+    await session.flush()
+
+    for cq in data.CUSTOMER_QUOTES:
+        quote_id = sid("customer_quote", cq.ref)
+        quoted_at = now - timedelta(days=cq.days_ago)
+        revision = CustomerQuoteRevisionCreate(
+            currency=cq.currency,
+            valid_until=(now + timedelta(days=cq.valid_in_days)).date(),
+            quoted_on=quoted_at.date(),
+            lines=[
+                QuoteLineIn(
+                    description=description,
+                    quantity=Decimal(quantity),
+                    unit=unit,
+                    unit_price=Decimal(unit_price),
+                )
+                for description, quantity, unit, unit_price in cq.lines
+            ],
+            terms=cq.terms,
+            notes=cq.notes,
+        )
+        payload, total = revision_payload(revision)
+        session.add(
+            CustomerQuote(
+                id=quote_id,
+                organization_id=org_id,
+                sales_request_id=sales_requests[cq.request],
+                reference=cq.ref,
+                status=CustomerQuoteStatus(cq.status),
+                created_by_user_id=buyer,
+                created_at=quoted_at,
+                updated_at=quoted_at,
+            )
+        )
+        await session.flush()
+        session.add(
+            CustomerQuoteRevision(
+                id=sid("customer_quote_revision", cq.ref, "1"),
+                organization_id=org_id,
+                customer_quote_id=quote_id,
+                revision_number=1,
+                currency=cq.currency,
+                total_amount=total,
+                quoted_on=revision.quoted_on,
+                valid_until=revision.valid_until,
+                payload=payload,
+                created_at=quoted_at,
+            )
+        )
+        session.add(
+            AuditLog(
+                id=sid("audit", cq.ref, "created"),
+                organization_id=org_id,
+                actor_user_id=buyer,
+                action="sales.quote_created",
+                entity_type="customer_quote",
+                entity_id=quote_id,
+                details={"reference": cq.ref, "demo": True},
+                created_at=quoted_at,
+            )
+        )
+        if cq.status in ("ready", "sent"):
+            session.add(
+                AuditLog(
+                    id=sid("audit", cq.ref, "ready"),
+                    organization_id=org_id,
+                    actor_user_id=buyer,
+                    action="sales.quote_ready",
+                    entity_type="customer_quote",
+                    entity_id=quote_id,
+                    details={"reference": cq.ref, "demo": True},
+                    created_at=quoted_at + timedelta(days=1),
+                )
+            )
+        if cq.status == "sent":
+            session.add(
+                AuditLog(
+                    id=sid("audit", cq.ref, "sent"),
+                    organization_id=org_id,
+                    actor_user_id=buyer,
+                    action="sales.quote_status_changed",
+                    entity_type="customer_quote",
+                    entity_id=quote_id,
+                    details={"from": "ready", "to": "sent", "demo": True},
+                    created_at=quoted_at + timedelta(days=2),
+                )
+            )
+    await session.flush()
+
+
+async def _top_up_sales(session: AsyncSession, org_id: uuid.UUID) -> None:
+    """Demo organization only: add the sales sample data to databases seeded before it existed."""
+    email = next(email for email, _, role in data.USERS if role == "buyer")
+    buyer = (
+        await session.execute(select(User.id).where(User.email == email))
+    ).scalar_one_or_none()
+    if buyer is not None:
+        await _seed_sales(session, org_id, buyer)
+
+
 async def seed(session: AsyncSession) -> bool:
     """Returns False when already seeded. Caller owns the transaction."""
     exists = (
@@ -145,6 +324,7 @@ async def seed(session: AsyncSession) -> bool:
     if exists:
         await _top_up_permissions(session, exists[0])
         await _seed_admin(session, exists[0])
+        await _top_up_sales(session, exists[0])
         return False
     now = utcnow()
     org_id = sid("org")
@@ -411,6 +591,8 @@ async def seed(session: AsyncSession) -> bool:
             is_demo=True,
         )
     )
+
+    await _seed_sales(session, org_id, buyer)
     return True
 
 

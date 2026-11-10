@@ -4,9 +4,10 @@ Demonstration of an AI-assisted B2B procurement workflow: import product/quote f
 internal and external supplier data, compare offers deterministically, and route a request through
 category-manager approval. **All seeded data is fictional and labeled "DEMO".**
 
-Status: **Milestone 3** (dashboard, upload & import, product catalog, supplier discovery with
-persistent search cache, availability evidence, search history). Comparison and approval screens
-arrive in later milestones.
+Status: **Milestone 4** — sales layer: customers, customer requests, quotations with immutable
+revisions, human READY/send, and Word/PDF output (Persian RTL included). Earlier milestones:
+dashboard, upload & import, product catalog, supplier discovery, comparison and review/approval.
+See `docs/milestone-sales-layer-report.md`.
 
 ## Prerequisites
 - Docker (PostgreSQL 16 + pgvector via `docker-compose.yml`)
@@ -74,7 +75,8 @@ RFQ / purchase-request import into inquiries remains the existing `legacy` CLI f
 
 ### International defaults, currencies and demo files
 The UI defaults to **English / LTR**; Persian/RTL remains available from the header language switch
-(upload, catalog and detail pages only; other pages are English).
+(all screens built with `useI18n`, which now includes the sales/customer/quotation pages; the
+dashboard is still English-only).
 - Demo files (all fictional; regenerate with `.venv/bin/python -m tests.fixtures.intl_demo demo_data`
   or `...persian_demo`): `demo_data/intl_demo_catalog.csv|xlsx` (USD/EUR/GBP, duplicates, rejected rows,
   an unknown supplier, a Toman row) and `demo_data/fa_demo_catalog.csv|xlsx` (Persian headers).
@@ -106,8 +108,9 @@ After pulling this change run `make migrate` (revision 0004) and `make seed` (gr
   (`organization.settings.updated`, field-level diff).
 - Effective UI language = personal choice (header switch, saved per browser) > organization language >
   English. "Organization default" in the header clears the personal choice.
-- Capabilities: future Sales/Procurement modules use the `require_capability(Capability.X)` FastAPI
-  dependency (backend) or `useCapabilities()` (frontend). No existing route is gated by them.
+- Capabilities: use the `require_capability(Capability.X)` FastAPI dependency (backend) or
+  `useCapabilities()` (frontend). The sales API now requires `sales_enabled`; procurement routes are
+  not gated yet.
 
 ## Supplier discovery & search cache (Milestone 3)
 `POST /api/v1/searches` searches the internal catalog and historical quotations, then (unless
@@ -138,6 +141,30 @@ source URL and a timestamp inside the validity window; older evidence becomes *S
 else is *Unknown*. Listings, snippets and historical quotes are never treated as proof of stock.
 Search results are untrusted text: stored and shown as text, never executed or followed, and links
 to private/internal addresses are dropped.
+
+## Sales layer (Milestone 4)
+Customers → customer requests → quotations → documents, on the sales side of the same platform.
+After pulling this change run `make migrate` (revision 0010) and `make seed` (adds the demo
+customers/requests/quotations; idempotent).
+- **Customer** records are contact data only: name (unique per organization after normalization),
+  contact, email, phone, ISO country, preferred currency, notes. No order is created and nothing is
+  sent to the customer by the platform.
+- **Request lifecycle** is explicit and audited: `draft → open → sent → accepted/rejected → closed`,
+  plus `cancelled`; each transition is a manual action and the version is the optimistic lock.
+  References are `SR-<year>-NNNN` (minted under a per-organization lock; a custom reference is allowed).
+- **Quotation content is immutable**: every change appends a revision (currency, dates, lines,
+  terms, notes, server-computed total); revision 1 is never rewritten (database trigger). The quote
+  moves `draft → ready → sent → accepted/rejected` (+ `expired`/`superseded`).
+- **Permissions**: `customer.read/manage`, `customer_quote.read/manage`, and a separate
+  `customer_quote.send` for the human approval that records the send. READY is a precondition for
+  sending; "sent" is a recorded human statement, not an email.
+- **Documents**: `GET /api/v1/customer-quotes/{id}/document?format=pdf|docx` renders the current
+  revision from one canonical payload, named after the reference. The bundled Vazirmatn font (SIL
+  OFL) is embedded in the PDF; the Word file carries `w:bidi`/`w:rtl` for Persian paragraphs/runs.
+- Validity is enforced: a revision with `valid_until` in the past (or before `quoted_on`) is
+  rejected, and READY/send are refused once the latest revision has expired.
+- Browser acceptance: `e2e/sales.js` (needs Node + Playwright and a disposable stack — see the
+  milestone report). 18/18 checks passed, including the Persian RTL PDF/DOCX.
 
 ## Authentication, sessions and upload scanning (Prompt 2 / A3-A4)
 - **Real login**: OpenID Connect authorization code + PKCE against any standards-compliant provider

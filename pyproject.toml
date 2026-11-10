@@ -14,6 +14,10 @@ dependencies = [
     "openpyxl>=3.1",
     "pdfplumber>=0.11",
     "python-multipart>=0.0.32",
+    "reportlab>=4",
+    "python-docx>=1.1",
+    "arabic-reshaper>=3.0",
+    "python-bidi>=0.6",
     "httpx>=0.28.1",
     "pyjwt[crypto]>=2.9",
 ]
@@ -26,7 +30,6 @@ dev = [
     "ruff>=0.6",
     "mypy>=1.11",
     "types-openpyxl",
-    "reportlab>=4",
 ]
 
 [build-system]
@@ -52,7 +55,7 @@ select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 
 [tool.ruff.lint.per-file-ignores]
 "src/procurement/legacy/normalize.py" = ["SIM905"]
-"src/procurement/seed/data.py" = ["E501"]
+"src/procurement/seed/data.py" = ["E501", "RUF001"]  # RUF001: Persian demo data
 "tests/**" = ["E501", "B017", "SIM117", "RUF012", "RUF001"]  # RUF001: Persian test data
 
 [tool.mypy]
@@ -63,5 +66,13 @@ files = ["src", "scripts"]
 mypy_path = "src"
 
 [[tool.mypy.overrides]]
-module = ["pdfplumber", "pdfplumber.*", "reportlab.*"]
+module = [
+    "pdfplumber",
+    "pdfplumber.*",
+    "reportlab.*",
+    "arabic_reshaper",
+    "arabic_reshaper.*",
+    "bidi",
+    "bidi.*",
+]
 ignore_missing_imports = true

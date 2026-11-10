@@ -143,6 +143,20 @@ function Shell({ children }: { children: React.ReactNode }) {
       hidden: !permissions.includes("quote.read"),
     },
     {
+      href: "/customers",
+      label: m.nav.customers,
+      enabled: true,
+      hidden: !permissions.some((p) => ["customer.read", "customer.manage"].includes(p)),
+    },
+    {
+      href: "/sales/requests",
+      label: m.nav.sales,
+      enabled: true,
+      hidden: !permissions.some((p) =>
+        ["customer_quote.read", "customer_quote.manage"].includes(p),
+      ),
+    },
+    {
       href: "/comparison",
       label: m.nav.comparison,
       enabled: true,

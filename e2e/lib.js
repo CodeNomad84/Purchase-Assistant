@@ -40,7 +40,17 @@ function sql(statement) {
   if (!DB) throw new Error("E2E_DB not set");
   return execFileSync(
     "docker",
-    ["exec", "procurement-dev-db-1", "psql", "-U", "procurement", "-d", DB, "-tAc", statement],
+    [
+      "exec",
+      process.env.E2E_DB_CONTAINER || "procurement-dev-db-1",
+      "psql",
+      "-U",
+      process.env.E2E_DB_USER || "procurement",
+      "-d",
+      DB,
+      "-tAc",
+      statement,
+    ],
     { encoding: "utf8" },
   ).trim();
 }
