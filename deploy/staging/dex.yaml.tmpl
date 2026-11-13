@@ -1,0 +1,39 @@
+# Rendered by deploy/staging/render-dex-config.py from .env.staging.
+# Dex only ever runs in memory here: demo identities come from staticPasswords.
+issuer: https://__STAGING_DOMAIN__/dex
+
+storage:
+  type: memory
+
+web:
+  http: 0.0.0.0:5556
+
+oauth2:
+  skipApprovalScreen: true
+
+enablePasswordDB: true
+
+staticClients:
+  - id: procurement-web
+    name: Procurement Platform (staging)
+    secret: "__OIDC_CLIENT_SECRET__"
+    redirectURIs:
+      - https://__STAGING_DOMAIN__/api/v1/auth/callback
+    postLogoutRedirectURIs:
+      - https://__STAGING_DOMAIN__/
+
+# Both accounts use the demo password documented in docs/DEPLOYMENT-STAGING.md.
+# The local users are pre-provisioned by `python -m procurement.seed.staging`.
+staticPasswords:
+  - email: admin@demo.example
+    hash: "__DEX_ADMIN_HASH__"
+    username: admin
+    name: Alex Admin (Organization Admin)
+    emailVerified: true
+    userID: 0f6a2f26-8c1c-4f3e-9d59-2f5a8f5d2f01
+  - email: sales@demo.example
+    hash: "__DEX_SALES_HASH__"
+    username: sales
+    name: Sam Sales (Sales Manager)
+    emailVerified: true
+    userID: 6a1d4b52-3a6e-4a5d-8f0c-9b7f1d2c3e04

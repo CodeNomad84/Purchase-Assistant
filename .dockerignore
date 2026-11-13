@@ -1,0 +1,19 @@
+# Build context hygiene: secrets, local state and host tooling never enter the image.
+.git
+.gitignore
+.venv
+.env
+.env.*
+!.env.example
+**/__pycache__
+**/*.py[cod]
+.mypy_cache
+.pytest_cache
+.ruff_cache
+frontend
+e2e
+tests
+var
+work
+*.log
+deploy/staging/dex.generated.yaml

@@ -182,6 +182,15 @@ customers/requests/quotations; idempotent).
   (fail closed). `CLAMD_ADDRESS` is mandatory in staging/production.
 - Browser acceptance scripts: `e2e/` (see `docs/prompt2-deployment-checklist.md`).
 
+## Staging / demo deployment
+
+A single-VPS Docker Compose stack (Caddy TLS + HTTP Basic gate, bundled Dex OIDC provider, Postgres,
+ClamAV, API and web UI) is documented in [docs/DEPLOYMENT-STAGING.md](docs/DEPLOYMENT-STAGING.md).
+Local development keeps using `docker-compose.yml`; the staging stack is
+`docker-compose.staging.yml` with its own project name and volumes. What was verified on the build
+machine (and what still needs a real hostname) is in
+[docs/milestone-staging-deployment-report.md](docs/milestone-staging-deployment-report.md).
+
 ## NOT production-ready (replace before real deployment)
 - Live login against a real identity provider has **not** been verified here (only an isolated test
   provider); see `docs/prompt2-final-report.md` for the open items.

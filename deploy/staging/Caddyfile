@@ -1,0 +1,33 @@
+# Staging edge: automatic HTTPS (Let's Encrypt), one HTTP Basic gate for the application, and
+# Dex left open so the OIDC redirect/login flow works. Values come from .env.staging.
+{
+	admin off
+	email {$ACME_EMAIL:staging@example.com}
+}
+
+{$STAGING_DOMAIN} {
+	encode zstd gzip
+	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+
+	# Everything except the identity provider requires the shared demo password.
+	@app not path /dex/*
+	basic_auth @app {
+		{$BASIC_AUTH_USER} {$BASIC_AUTH_HASH}
+	}
+
+	handle /dex/* {
+		reverse_proxy dex:5556
+	}
+
+	handle /api/* {
+		reverse_proxy api:8000
+	}
+
+	handle /health* {
+		reverse_proxy api:8000
+	}
+
+	handle {
+		reverse_proxy frontend:3000
+	}
+}
