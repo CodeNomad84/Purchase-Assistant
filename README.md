@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # AI Procurement Demo Platform
 
 Demonstration of an AI-assisted B2B procurement workflow: import product/quote files, search
@@ -231,3 +232,6 @@ only here, never through the API or an identity-provider claim; every change is 
 `set-password` is the bootstrap path for a fresh deployment: it writes the bcrypt hash into the
 bundled Dex password table (`DEX_PASSWORD_DB_URL`) and prints a generated password once. Without
 that setting it refuses to run, and the API reports `CAPABILITY_DISABLED` for password operations.
+=======
+# Purchase-Assistant
+>>>>>>> 26033c3d2a01d8003b7f3292162010ca3352f032
