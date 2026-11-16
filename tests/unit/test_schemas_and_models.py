@@ -107,6 +107,7 @@ GLOBAL_TABLES = {
     "role_permissions",
     "auth_sessions",
     "auth_login_attempts",
+    "password_reset_tokens",  # single-use links; organization_id is audit context, may be NULL
     "platform_admins",  # platform operators: independent of any tenant, keyed by user_id
     "platform_audit_events",  # platform-level actions with no single tenant
 }

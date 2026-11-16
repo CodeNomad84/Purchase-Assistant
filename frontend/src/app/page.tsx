@@ -1,25 +1,18 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { ApiError, apiGet, type Dashboard } from "@/lib/api";
-import { messages as m } from "@/lib/messages";
+import { apiGet, type Dashboard } from "@/lib/api";
+import { useI18n, useMessagesRef } from "@/lib/i18n";
+import { formatAmount, formatDate, localizeDigits } from "@/lib/format";
 import { useUser } from "@/lib/user";
+import { Alert, errorText } from "@/components/ui";
 
 type State =
   | { kind: "loading" }
   | { kind: "error"; message: string }
   | { kind: "ready"; data: Dashboard };
 
-function errorMessage(error: unknown): string {
-  if (error instanceof ApiError) {
-    if (error.code === "UNREACHABLE") return m.errors.unreachable;
-    if (error.status === 403) return m.errors.forbidden;
-    if (error.status === 401) return m.errors.unauthenticated;
-  }
-  return m.errors.generic;
-}
-
-function Stat({ label, value }: { label: string; value: number }) {
+function Stat({ label, value }: { label: string; value: string }) {
   return (
     <div className="rounded-lg border border-slate-200 bg-white p-4">
       <dt className="text-sm text-slate-600">{label}</dt>
@@ -30,8 +23,19 @@ function Stat({ label, value }: { label: string; value: number }) {
 
 export default function DashboardPage() {
   const { current, ready } = useUser();
+  const { t: m, locale, org } = useI18n();
+  const messagesRef = useMessagesRef();
   const [state, setState] = useState<State>({ kind: "loading" });
   const email = current?.email;
+  const numberFormat = org?.settings.number_format ?? "locale";
+  const dateOptions = {
+    format: org?.settings.date_format ?? "locale",
+    locale,
+    timeZone: org?.settings.time_zone ?? "UTC",
+    withTime: true,
+  } as const;
+  const num = (value: number | string) => localizeDigits(String(value), locale);
+  const amount = (value: string) => formatAmount(value, locale, numberFormat);
 
   const load = useCallback(() => {
     if (!email) return;
@@ -39,20 +43,28 @@ export default function DashboardPage() {
     apiGet<Dashboard>("/api/v1/dashboard", email)
       .then((data) => setState({ kind: "ready", data }))
       .catch((e: unknown) =>
-        setState({ kind: "error", message: errorMessage(e) }),
+        setState({ kind: "error", message: errorText(e, messagesRef.current) }),
       );
-  }, [email]);
+  }, [email, messagesRef]);
 
   useEffect(load, [load]);
 
   if (ready && !email) {
-    return <Alert message={m.errors.unreachable} onRetry={() => location.reload()} />;
+    return (
+      <Alert
+        title={m.dashboard.errorTitle}
+        message={m.errors.unreachable}
+        onRetry={() => location.reload()}
+      />
+    );
   }
   if (state.kind === "loading") {
     return <p role="status">{m.dashboard.loading}</p>;
   }
   if (state.kind === "error") {
-    return <Alert message={state.message} onRetry={load} />;
+    return (
+      <Alert title={m.dashboard.errorTitle} message={state.message} onRetry={load} />
+    );
   }
   const d = state.data;
   return (
@@ -60,11 +72,11 @@ export default function DashboardPage() {
       <h1 className="text-2xl font-semibold">{m.dashboard.title}</h1>
 
       <dl className="grid grid-cols-2 gap-3 lg:grid-cols-5">
-        <Stat label={m.dashboard.totalRequests} value={d.total_requests} />
-        <Stat label={m.dashboard.awaitingReview} value={d.awaiting_review} />
-        <Stat label={m.dashboard.pendingApprovals} value={d.pending_approvals} />
-        <Stat label={m.dashboard.supplierCandidates} value={d.supplier_candidates} />
-        <Stat label={m.dashboard.products} value={d.products} />
+        <Stat label={m.dashboard.totalRequests} value={num(d.total_requests)} />
+        <Stat label={m.dashboard.awaitingReview} value={num(d.awaiting_review)} />
+        <Stat label={m.dashboard.pendingApprovals} value={num(d.pending_approvals)} />
+        <Stat label={m.dashboard.supplierCandidates} value={num(d.supplier_candidates)} />
+        <Stat label={m.dashboard.products} value={num(d.products)} />
       </dl>
 
       <section aria-labelledby="spreads">
@@ -78,10 +90,10 @@ export default function DashboardPage() {
           <p className="mt-3 text-sm">{m.dashboard.priceDifferencesEmpty}</p>
         ) : (
           <div className="mt-3 overflow-x-auto rounded-lg border border-slate-200 bg-white">
-            <table className="w-full min-w-[32rem] text-left text-sm">
+            <table className="w-full min-w-[32rem] text-start text-sm">
               <thead className="bg-slate-50 text-slate-600">
                 <tr>
-                  <th scope="col" className="px-3 py-2">Product</th>
+                  <th scope="col" className="px-3 py-2">{m.dashboard.product}</th>
                   <th scope="col" className="px-3 py-2">{m.dashboard.lowest}</th>
                   <th scope="col" className="px-3 py-2">{m.dashboard.highest}</th>
                   <th scope="col" className="px-3 py-2">{m.dashboard.spread}</th>
@@ -93,12 +105,12 @@ export default function DashboardPage() {
                     <td className="px-3 py-2">
                       {s.product_name}
                       <span className="block text-xs text-slate-500">
-                        {s.supplier_count} {m.dashboard.suppliers}
+                        {num(s.supplier_count)} {m.dashboard.suppliers}
                       </span>
                     </td>
-                    <td className="px-3 py-2 tabular-nums">{s.lowest} {s.currency}</td>
-                    <td className="px-3 py-2 tabular-nums">{s.highest} {s.currency}</td>
-                    <td className="px-3 py-2 font-medium tabular-nums">{s.spread_percent}%</td>
+                    <td className="px-3 py-2 tabular-nums">{amount(s.lowest)} {s.currency}</td>
+                    <td className="px-3 py-2 tabular-nums">{amount(s.highest)} {s.currency}</td>
+                    <td className="px-3 py-2 font-medium tabular-nums">{amount(s.spread_percent)}%</td>
                   </tr>
                 ))}
               </tbody>
@@ -118,35 +130,19 @@ export default function DashboardPage() {
             {d.recent_activity.map((a) => (
               <li key={a.id} className="flex flex-wrap justify-between gap-2 px-3 py-2 text-sm">
                 <span>
-                  <span className="font-medium capitalize">{a.summary}</span>
+                  <span className="font-medium">{a.summary}</span>
                   {a.actor_name && (
                     <span className="text-slate-600"> — {a.actor_name}</span>
                   )}
                 </span>
                 <time className="text-slate-500" dateTime={a.created_at}>
-                  {new Date(a.created_at).toLocaleString()}
+                  {formatDate(a.created_at, dateOptions)}
                 </time>
               </li>
             ))}
           </ul>
         )}
       </section>
-    </div>
-  );
-}
-
-function Alert({ message, onRetry }: { message: string; onRetry: () => void }) {
-  return (
-    <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4">
-      <p className="font-medium text-red-900">{m.dashboard.errorTitle}</p>
-      <p className="mt-1 text-sm text-red-800">{message}</p>
-      <button
-        type="button"
-        onClick={onRetry}
-        className="mt-3 rounded bg-red-700 px-3 py-1.5 text-sm text-white"
-      >
-        {m.dashboard.retry}
-      </button>
     </div>
   );
 }

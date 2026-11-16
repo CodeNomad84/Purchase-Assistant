@@ -531,6 +531,38 @@ export interface PlatformOrganization {
   created_at: string;
 }
 
+/** Returned once: the generated password is never stored in plaintext or shown again. */
+export interface ProvisionedOrganization extends PlatformOrganization {
+  initial_admin_password: string | null;
+}
+
+export interface PlatformAdministrator {
+  user_id: string;
+  email: string;
+  display_name: string;
+  signed_in_before: boolean;
+}
+
+export interface AdminPasswordReset {
+  mode: "temporary" | "link";
+  email: string;
+  temporary_password: string | null;
+  reset_url: string | null;
+  expires_at: string | null;
+}
+
+export interface PlatformBackup {
+  filename: string;
+  size_bytes: number;
+  created_at: string;
+}
+
+export interface ResetTokenInfo {
+  valid: boolean;
+  email: string | null;
+  expires_at: string | null;
+}
+
 // ---- Comparison and review & approval -------------------------------------------------------
 
 export interface ComparableInquiry {

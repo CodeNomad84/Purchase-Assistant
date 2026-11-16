@@ -197,9 +197,7 @@ def render_quote_pdf(document: dict[str, Any]) -> bytes:
         Spacer(1, 4 * mm),
         Paragraph("Customer", heading),
         Paragraph(
-            "<br/>".join(
-                f"{k}: {_pdf_text(v)}" for k, v in document["customer"].items() if v
-            ),
+            "<br/>".join(f"{k}: {_pdf_text(v)}" for k, v in document["customer"].items() if v),
             body,
         ),
         Spacer(1, 2 * mm),

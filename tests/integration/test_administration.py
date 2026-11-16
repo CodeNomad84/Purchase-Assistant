@@ -6,7 +6,9 @@ import asyncio
 import uuid
 from collections.abc import AsyncIterator
 from pathlib import Path
+from stat import S_IMODE
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 import httpx
 import pytest
@@ -17,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from procurement.api.app import create_app
 from procurement.api.deps import PlatformActor
 from procurement.core.config import Settings
+from procurement.core.passwords import password_issues, verify_password
 from procurement.models import (
     AuditLog,
     Organization,
@@ -32,7 +35,9 @@ from procurement.models import (
 from procurement.models.enums import MembershipStatus
 from procurement.schemas.administration import ProvisionOrganization
 from procurement.seed.run import seed
+from procurement.services.administration.backups import BackupService
 from procurement.services.administration.catalogue import ROLE_TEMPLATES
+from procurement.services.administration.dex_store import InMemoryPasswordStore
 from procurement.services.administration.platform import PlatformAdministration
 from tests.integration.test_auth import Env, env, sub_of  # noqa: F401 - fixture reuse
 
@@ -49,9 +54,15 @@ ORGS = "/api/v1/platform/organizations"
 
 class Stack:
     def __init__(
-        self, client: httpx.AsyncClient, sm: async_sessionmaker[AsyncSession], other_org: uuid.UUID
+        self,
+        client: httpx.AsyncClient,
+        sm: async_sessionmaker[AsyncSession],
+        other_org: uuid.UUID,
+        app: Any,
+        settings: Settings,
     ) -> None:
         self.client, self.sm, self.other_org = client, sm, other_org
+        self.app, self.settings = app, settings
 
     async def roles(self, org: str | None = None) -> dict[str, str]:
         r = await self.client.get(ROLES, headers=OTHER_ADMIN if org == "other" else ADMIN)
@@ -107,10 +118,15 @@ async def stack(
                 first_admin_name="Other Boss",
             )
         )
-    settings = Settings(database_url=database_url, _env_file=None, storage_dir=str(tmp_path / "u"))
+    settings = Settings(
+        database_url=database_url,
+        _env_file=None,
+        storage_dir=str(tmp_path / "u"),
+        backup_dir=str(tmp_path / "backups"),
+    )
     app = create_app(settings, engine=engine)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
-        yield Stack(c, sessionmaker, other.id)
+        yield Stack(c, sessionmaker, other.id, app, settings)
 
 
 # --- catalogue -----------------------------------------------------------------------------------
@@ -588,6 +604,68 @@ async def test_platform_cli_grants_revokes_and_audits(
             await s.execute(text("UPDATE platform_audit_events SET action = 'x'"))
 
 
+async def test_platform_cli_bootstraps_a_local_password_once(
+    stack: Stack,
+    database_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The first operator has no API access yet: the CLI must write Dex's password table directly."""
+    from procurement import platform_cli
+    from procurement.core.config import get_settings
+    from procurement.core.passwords import verify_password
+    from procurement.services.administration.dex_store import InMemoryPasswordStore
+
+    store = InMemoryPasswordStore()
+    monkeypatch.setattr(platform_cli, "DexPasswordStore", lambda _url: store)
+    monkeypatch.setenv("DATABASE_URL", database_url)
+    monkeypatch.setenv("DEX_PASSWORD_DB_URL", "postgresql+asyncpg://dex:pw@localhost:5432/dex")
+    get_settings.cache_clear()
+    try:
+        assert (
+            await platform_cli.run(
+                argparse.Namespace(command="grant", email="Boot@ops.example", display_name="Boot")
+            )
+            == 0
+        )
+        code = await platform_cli.run(
+            argparse.Namespace(
+                command="set-password",
+                email="Boot@ops.example",
+                display_name=None,
+                generate=True,
+                password_stdin=False,
+            )
+        )
+        assert code == 0
+        generated = capsys.readouterr().out.strip().splitlines()[-1]
+        assert verify_password(generated, store.passwords["boot@ops.example"])
+        # A second invocation without a display name still finds the existing account.
+        assert (
+            await platform_cli.run(
+                argparse.Namespace(
+                    command="set-password",
+                    email="missing@ops.example",
+                    display_name=None,
+                    generate=True,
+                    password_stdin=False,
+                )
+            )
+            == 2
+        )
+    finally:
+        monkeypatch.delenv("DEX_PASSWORD_DB_URL", raising=False)
+        get_settings.cache_clear()
+    async with stack.sm() as s:
+        actions = [
+            e.action
+            for e in (
+                await s.execute(select(PlatformAuditEvent).order_by(PlatformAuditEvent.created_at))
+            ).scalars()
+        ]
+        assert "platform.admin.password_set" in actions
+
+
 # --- real OIDC (isolated test provider) -------------------------------------------------------------
 
 
@@ -664,3 +742,202 @@ async def test_oidc_first_admin_login_administration_and_logout(env: Env) -> Non
     env.client.cookies.clear()
     again = await env.login(sub_of("stranger2@live.example"))
     assert "auth_error=not_authorized" in again.headers["location"]
+
+
+# --- administrator credentials & backups ----------------------------------------------------------
+
+
+async def test_reset_admin_password_sets_a_verifiable_temporary_credential(stack: Stack) -> None:
+    store = InMemoryPasswordStore()
+    stack.app.state.password_store = store
+    url = f"{ORGS}/{stack.other_org}/reset-admin-password"
+
+    weak = await stack.client.post(url, headers=PLATFORM, json={"password": "weakpassword1!"})
+    assert weak.status_code == 422 and "uppercase" in weak.text
+
+    r = await stack.client.post(url, headers=PLATFORM, json={})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["mode"] == "temporary" and body["email"] == "boss@other.example"
+    assert password_issues(body["temporary_password"]) == []
+    assert verify_password(body["temporary_password"], store.passwords["boss@other.example"])
+    async with stack.sm() as s:
+        events = (
+            await s.execute(
+                select(PlatformAuditEvent).where(
+                    PlatformAuditEvent.action == "platform.organization.admin_password_reset"
+                )
+            )
+        ).scalars()
+        assert len(list(events)) == 1
+
+    # an operator-chosen password is accepted and hashed at rest
+    chosen = await stack.client.post(
+        url, headers=PLATFORM, json={"email": "boss@other.example", "password": "Chosen-Pass-42"}
+    )
+    assert chosen.status_code == 200
+    assert chosen.json()["temporary_password"] == "Chosen-Pass-42"
+    assert verify_password("Chosen-Pass-42", store.passwords["boss@other.example"])
+
+    unknown = await stack.client.post(url, headers=PLATFORM, json={"email": "nobody@other.example"})
+    assert unknown.status_code == 404
+
+
+async def test_reset_link_is_single_use_and_public_redemption_changes_the_password(
+    stack: Stack,
+) -> None:
+    store = InMemoryPasswordStore()
+    stack.app.state.password_store = store
+    issued = await stack.client.post(
+        f"{ORGS}/{stack.other_org}/reset-admin-password",
+        headers=PLATFORM,
+        json={"mode": "link"},
+    )
+    assert issued.status_code == 200, issued.text
+    token = parse_qs(urlparse(issued.json()["reset_url"]).query)["token"][0]
+    assert issued.json()["expires_at"]
+
+    info = await stack.client.get("/api/v1/auth/password-reset", params={"token": token})
+    assert info.json()["valid"] is True and info.json()["email"] == "boss@other.example"
+
+    weak = await stack.client.post(
+        "/api/v1/auth/password-reset", json={"token": token, "password": "weak"}
+    )
+    assert weak.status_code == 422
+
+    done = await stack.client.post(
+        "/api/v1/auth/password-reset", json={"token": token, "password": "Brand-New-Pass-7"}
+    )
+    assert done.status_code == 200 and done.json()["email"] == "boss@other.example"
+    assert verify_password("Brand-New-Pass-7", store.passwords["boss@other.example"])
+
+    reused = await stack.client.post(
+        "/api/v1/auth/password-reset", json={"token": token, "password": "Other-Pass-99"}
+    )
+    assert reused.status_code == 401 and reused.json()["error"]["code"] == "AUTH_FAILED"
+    stale = await stack.client.get("/api/v1/auth/password-reset", params={"token": token})
+    assert stale.json()["valid"] is False
+    assert len(await stack.audit("auth.password.reset")) == 1
+
+
+async def test_password_operations_report_a_missing_capability_explicitly(stack: Stack) -> None:
+    reset = await stack.client.post(
+        f"{ORGS}/{stack.other_org}/reset-admin-password", headers=PLATFORM, json={}
+    )
+    assert reset.status_code == 403
+    assert reset.json()["error"]["code"] == "CAPABILITY_DISABLED"
+    explicit = await stack.client.post(
+        ORGS,
+        headers=PLATFORM,
+        json={
+            "name": "No Store",
+            "slug": "no-store",
+            "first_admin_email": "owner@no-store.example",
+            "first_admin_name": "Owner",
+            "first_admin_password": "Correct-Horse-9",
+        },
+    )
+    assert explicit.status_code == 403
+    assert explicit.json()["error"]["code"] == "CAPABILITY_DISABLED"
+
+
+async def test_provisioning_returns_a_generated_password_once(stack: Stack) -> None:
+    stack.app.state.password_store = InMemoryPasswordStore()
+    r = await stack.client.post(
+        ORGS,
+        headers=PLATFORM,
+        json={
+            "name": "Generated Co",
+            "slug": "generated-co",
+            "first_admin_email": "owner@generated.example",
+            "first_admin_name": "Owner",
+        },
+    )
+    assert r.status_code == 201, r.text
+    password = r.json()["initial_admin_password"]
+    assert password and password_issues(password) == []
+    store: InMemoryPasswordStore = stack.app.state.password_store
+    assert verify_password(password, store.passwords["owner@generated.example"])
+    listing = (await stack.client.get(ORGS, headers=PLATFORM)).json()
+    assert all("initial_admin_password" not in o for o in listing)
+
+
+async def test_backup_trigger_runs_pg_dump_and_prunes_old_archives(
+    stack: Stack, tmp_path: Path
+) -> None:
+    archive = b"PGDMP-fake-archive"
+    fake = tmp_path / "pg_dump"
+    fake.write_text(
+        "#!/bin/sh\n"
+        "while [ $# -gt 0 ]; do\n"
+        '  if [ "$1" = "--file" ]; then shift; out="$1"; fi\n'
+        "  shift\n"
+        "done\n"
+        f'printf "{archive.decode()}" > "$out"\n'
+    )
+    fake.chmod(0o755)
+    stack.app.state.backups = BackupService(
+        stack.settings.model_copy(update={"pg_dump_path": str(fake), "backup_retention": 2})
+    )
+
+    for _ in range(3):
+        r = await stack.client.post("/api/v1/platform/backups/trigger", headers=PLATFORM)
+        assert r.status_code == 201, r.text
+        assert r.json()["size_bytes"] == len(archive)
+
+    listing = (await stack.client.get("/api/v1/platform/backups", headers=PLATFORM)).json()
+    assert len(listing) == 2, listing
+    files = [f for f in (tmp_path / "backups").iterdir() if f.suffix == ".dump"]
+    assert len(files) == 2
+    assert all(S_IMODE(f.stat().st_mode) == 0o600 for f in files)
+    lock = tmp_path / "backups" / ".backup.lock"
+    assert S_IMODE(lock.stat().st_mode) == 0o600
+    async with stack.sm() as s:
+        events = (
+            await s.execute(
+                select(PlatformAuditEvent).where(
+                    PlatformAuditEvent.action == "platform.backup.created"
+                )
+            )
+        ).scalars()
+        assert len(list(events)) == 3
+
+    stack.app.state.backups = BackupService(
+        stack.settings.model_copy(update={"pg_dump_path": str(tmp_path / "missing")})
+    )
+    missing = await stack.client.post("/api/v1/platform/backups/trigger", headers=PLATFORM)
+    assert missing.status_code == 403
+    assert missing.json()["error"]["code"] == "CAPABILITY_DISABLED"
+
+
+async def test_concurrent_backup_triggers_are_serialised_across_workers(
+    stack: Stack, tmp_path: Path
+) -> None:
+    """Two uvicorn workers must not write the same timestamped archive at the same time."""
+    fake = tmp_path / "pg_dump"
+    fake.write_text(
+        "#!/bin/sh\n"
+        "while [ $# -gt 0 ]; do\n"
+        '  if [ "$1" = "--file" ]; then shift; out="$1"; fi\n'
+        "  shift\n"
+        "done\n"
+        "sleep 0.3\n"
+        'printf "PGDMP-concurrent" > "$out"\n'
+    )
+    fake.chmod(0o755)
+    settings = stack.settings.model_copy(
+        update={
+            "pg_dump_path": str(fake),
+            "backup_dir": str(tmp_path / "backups"),
+            "backup_retention": 5,
+        }
+    )
+
+    first, second = await asyncio.gather(
+        BackupService(settings).trigger(), BackupService(settings).trigger()
+    )
+
+    assert first.filename != second.filename
+    archives = [p for p in (tmp_path / "backups").iterdir() if p.suffix == ".dump"]
+    assert len(archives) == 2
+    assert all(p.read_bytes() == b"PGDMP-concurrent" for p in archives)

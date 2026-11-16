@@ -241,4 +241,3 @@ class CustomerQuoteOut(_Out):
     revisions: list[CustomerQuoteRevisionOut]
     created_at: datetime
     updated_at: datetime
-

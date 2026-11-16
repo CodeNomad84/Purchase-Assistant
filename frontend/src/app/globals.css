@@ -13,7 +13,8 @@
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: system-ui, -apple-system, "Segoe UI", Tahoma, "Noto Sans Arabic", "Noto Naskh Arabic", Roboto, sans-serif;
+  font-family: var(--font-vazirmatn), system-ui, -apple-system, "Segoe UI", Tahoma,
+    "Noto Sans Arabic", "Noto Naskh Arabic", Roboto, sans-serif;
 }
 
 :focus-visible {

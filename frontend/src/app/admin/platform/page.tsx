@@ -1,10 +1,17 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { apiGet, apiPost, type PlatformOrganization } from "@/lib/api";
+import {
+  apiGet,
+  apiPost,
+  type PlatformOrganization,
+  type ProvisionedOrganization,
+} from "@/lib/api";
 import { useI18n, useMessagesRef } from "@/lib/i18n";
 import { useUser } from "@/lib/user";
-import { Alert, Badge, errorText } from "@/components/ui";
+import { passwordIssues } from "@/lib/password";
+import { Alert, Badge, PasswordHints, SecretOnce, errorText } from "@/components/ui";
+import { AdminsDialog } from "./AdminsDialog";
 
 const BASE = "/api/v1/platform/organizations";
 const input = "mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5";
@@ -19,7 +26,15 @@ export default function PlatformPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [form, setForm] = useState({ name: "", slug: "", adminEmail: "", adminName: "" });
+  const [form, setForm] = useState({
+    name: "",
+    slug: "",
+    adminEmail: "",
+    adminName: "",
+    adminPassword: "",
+  });
+  const [provisioned, setProvisioned] = useState<ProvisionedOrganization | null>(null);
+  const [adminOrg, setAdminOrg] = useState<PlatformOrganization | null>(null);
 
   const load = useCallback(() => {
     if (!email) return;
@@ -123,19 +138,9 @@ export default function PlatformPage() {
                       type="button"
                       className={button}
                       disabled={busy}
-                      onClick={() => {
-                        const addr = window.prompt(t.platform.addAdminPrompt);
-                        if (addr && addr.trim()) {
-                          const name = addr.trim().split("@")[0];
-                          void act(
-                            () =>
-                              apiPost(`${BASE}/${o.id}/admins`, { email: addr.trim(), display_name: name }, email),
-                            "✓",
-                          );
-                        }
-                      }}
+                      onClick={() => setAdminOrg(o)}
                     >
-                      {t.platform.addAdmin}
+                      {t.platform.manageAdmins}
                     </button>
                   </div>
                 </td>
@@ -154,20 +159,35 @@ export default function PlatformPage() {
           className="mt-3 grid gap-3 md:grid-cols-2"
           onSubmit={(e) => {
             e.preventDefault();
+            if (form.adminPassword !== "" && passwordIssues(form.adminPassword).length > 0) return;
             void act(
               () =>
-                apiPost(
+                apiPost<ProvisionedOrganization>(
                   BASE,
                   {
                     name: form.name.trim(),
                     slug: form.slug.trim(),
                     first_admin_email: form.adminEmail.trim(),
                     first_admin_name: form.adminName.trim(),
+                    first_admin_password: form.adminPassword || undefined,
                   },
                   email,
-                ),
+                ).then((created) => {
+                  setProvisioned(created);
+                  return created;
+                }),
               t.platform.provisioned,
-            ).then((ok) => ok && setForm({ name: "", slug: "", adminEmail: "", adminName: "" }));
+            ).then(
+              (ok) =>
+                ok &&
+                setForm({
+                  name: "",
+                  slug: "",
+                  adminEmail: "",
+                  adminName: "",
+                  adminPassword: "",
+                }),
+            );
           }}
         >
           <label className="text-sm">
@@ -187,12 +207,47 @@ export default function PlatformPage() {
             <input required maxLength={200} className={input} value={form.adminName} onChange={(e) => setForm({ ...form, adminName: e.target.value })} />
           </label>
           <div className="md:col-span-2">
-            <button type="submit" disabled={busy} className="rounded bg-blue-700 px-4 py-2 text-sm font-medium text-white hover:bg-blue-800 disabled:opacity-50">
+            <label className="block text-sm">
+              {t.platform.adminPassword}
+              <input
+                type="password"
+                dir="ltr"
+                autoComplete="new-password"
+                className={input}
+                value={form.adminPassword}
+                onChange={(e) => setForm({ ...form, adminPassword: e.target.value })}
+              />
+            </label>
+            <p className="mt-1 text-xs text-slate-500">{t.platform.adminPasswordHelp}</p>
+            <PasswordHints value={form.adminPassword} />
+          </div>
+          <div className="md:col-span-2">
+            <button
+              type="submit"
+              disabled={busy || (form.adminPassword !== "" && passwordIssues(form.adminPassword).length > 0)}
+              className="rounded bg-blue-700 px-4 py-2 text-sm font-medium text-white hover:bg-blue-800 disabled:opacity-50"
+            >
               {busy ? t.platform.working : t.platform.provision}
             </button>
           </div>
         </form>
+        {provisioned?.initial_admin_password && (
+          <SecretOnce
+            title={t.platform.generatedPasswordTitle}
+            help={t.platform.generatedPasswordHelp}
+            secret={provisioned.initial_admin_password}
+          />
+        )}
       </section>
+
+      {adminOrg && email && (
+        <AdminsDialog
+          organization={adminOrg}
+          actor={email}
+          onClose={() => setAdminOrg(null)}
+          onChanged={load}
+        />
+      )}
     </div>
   );
 }

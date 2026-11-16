@@ -1,0 +1,37 @@
+# Production Dex config rendered from .env.production by deploy/production/render-dex-config.py.
+# Dex owns its own database here (no static demo passwords): platform administrators set local
+# passwords through the TradeFlow platform API or `python -m procurement.platform_cli set-password`.
+issuer: https://__PRODUCTION_DOMAIN__/dex
+
+storage:
+  type: postgres
+  config:
+    host: dex-db
+    port: 5432
+    database: __DEX_DB_NAME__
+    user: __DEX_DB_USER__
+    password: "__DEX_DB_PASSWORD__"
+    ssl:
+      mode: disable
+
+web:
+  http: 0.0.0.0:5556
+
+oauth2:
+  skipApprovalScreen: true
+
+enablePasswordDB: true
+
+staticClients:
+  - id: procurement-web
+    name: TradeFlow
+    secret: "__OIDC_CLIENT_SECRET__"
+    redirectURIs:
+      - https://__PRODUCTION_DOMAIN__/api/v1/auth/callback
+    postLogoutRedirectURIs:
+      - https://__PRODUCTION_DOMAIN__/
+
+# Dex's built-in password database (enablePasswordDB above) is the only login method. Accounts are
+# created by platform provisioning and administrator resets; there are deliberately no static
+# passwords and no external connectors in production. The built-in connector prompts for the full
+# e-mail address, which is the `password.email` primary key written by DexPasswordStore.

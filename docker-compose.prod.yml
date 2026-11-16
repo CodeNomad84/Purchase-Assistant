@@ -1,0 +1,222 @@
+# Production stack for TradeFlow: TLS reverse proxy (Caddy), OIDC provider (Dex) with its own
+# Postgres database, the API (migrated before start), the web UI, the application Postgres, ClamAV
+# and a dedicated backup volume.
+#
+#   cp .env.production.example .env.production && chmod 600 .env.production
+#   ./scripts/production-up.sh
+#   ./scripts/production-bootstrap-admin.sh admin@example.com
+#
+# See docs/DEPLOYMENT-PRODUCTION.md for the full runbook.
+name: procurement-production
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-api-image: &api-image
+  image: procurement-api:production
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env.production}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.production}
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env.production}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    logging: *default-logging
+
+  # Dex keeps its local password table (and OIDC state) in this dedicated database. The API writes
+  # administrator password hashes here through DEX_PASSWORD_DB_URL.
+  dex-db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${DEX_DB_USER:?set DEX_DB_USER in .env.production}
+      POSTGRES_PASSWORD: ${DEX_DB_PASSWORD:?set DEX_DB_PASSWORD in .env.production}
+      POSTGRES_DB: ${DEX_DB_NAME:?set DEX_DB_NAME in .env.production}
+    volumes:
+      - dex_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    logging: *default-logging
+
+  clamav:
+    image: clamav/clamav:stable
+    restart: unless-stopped
+    environment:
+      CLAMAV_NO_MILTERD: "true"
+    volumes:
+      - clamav_db:/var/lib/clamav
+    healthcheck:
+      test: ["CMD", "clamdcheck.sh"]
+      interval: 60s
+      timeout: 10s
+      retries: 5
+      start_period: 10m
+    logging: *default-logging
+
+  dex:
+    image: dexidp/dex:v2.46.1
+    restart: unless-stopped
+    command: ["dex", "serve", "/etc/dex/config.yaml"]
+    volumes:
+      - ./deploy/production/dex.generated.yaml:/etc/dex/config.yaml:ro
+    expose:
+      - "5556"
+    healthcheck:
+      # The image ships wget and serves /dex/healthz once storage is ready. Caddy waits for this so
+      # the application origin never answers with a broken sign-in page during a cold start.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:5556/dex/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 20s
+    depends_on:
+      dex-db:
+        condition: service_healthy
+    logging: *default-logging
+
+  # One-shot schema migration. The API waits for this to exit successfully, so a failed migration
+  # stops the rollout instead of serving traffic against an outdated schema.
+  migrate:
+    <<: *api-image
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      APP_ENV: production
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+    command: ["alembic", "upgrade", "head"]
+    logging: *default-logging
+
+  api:
+    <<: *api-image
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    init: true
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      clamav:
+        condition: service_started
+      dex:
+        condition: service_healthy
+    environment:
+      APP_ENV: production
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_JSON: "true"
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      DEV_AUTH_ENABLED: "false"
+      OIDC_ISSUER: https://${PRODUCTION_DOMAIN}/dex
+      OIDC_CLIENT_ID: procurement-web
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:?set OIDC_CLIENT_SECRET in .env.production}
+      OIDC_PROVIDER_ID: dex
+      PUBLIC_API_URL: https://${PRODUCTION_DOMAIN}
+      WEB_BASE_URL: https://${PRODUCTION_DOMAIN}
+      CORS_ORIGINS: '["https://${PRODUCTION_DOMAIN}"]'
+      SESSION_IDLE_MINUTES: ${SESSION_IDLE_MINUTES:-30}
+      SESSION_ABSOLUTE_HOURS: ${SESSION_ABSOLUTE_HOURS:-8}
+      # Password resets are written into Dex's local password table. Without this URL the API
+      # reports CAPABILITY_DISABLED instead of claiming a credential was changed.
+      DEX_PASSWORD_DB_URL: postgresql+asyncpg://${DEX_DB_USER}:${DEX_DB_PASSWORD}@dex-db:5432/${DEX_DB_NAME}
+      PASSWORD_RESET_TTL_MINUTES: ${PASSWORD_RESET_TTL_MINUTES:-30}
+      BACKUP_DIR: /app/var/backups
+      BACKUP_RETENTION: ${BACKUP_RETENTION:-14}
+      PG_DUMP_PATH: pg_dump
+      PG_DUMP_TIMEOUT_SECONDS: ${PG_DUMP_TIMEOUT_SECONDS:-600}
+      STORAGE_DIR: /app/var/uploads
+      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-20971520}
+      CLAMD_ADDRESS: clamav:3310
+      SEARCH_PROVIDER: ${SEARCH_PROVIDER:-auto}
+      TAVILY_API_KEY: ${TAVILY_API_KEY:-}
+      SERPER_API_KEY: ${SERPER_API_KEY:-}
+      FORWARDED_ALLOW_IPS: "*"
+    command:
+      - uvicorn
+      - procurement.api.main:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --proxy-headers
+      - --workers
+      - "${WEB_CONCURRENCY:-2}"
+    volumes:
+      - api_uploads:/app/var/uploads
+      - backups:/app/var/backups
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/db', timeout=3)
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+    logging: *default-logging
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: https://${PRODUCTION_DOMAIN}
+    restart: unless-stopped
+    init: true
+    depends_on:
+      api:
+        condition: service_healthy
+    logging: *default-logging
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      PRODUCTION_DOMAIN: ${PRODUCTION_DOMAIN:?set PRODUCTION_DOMAIN in .env.production}
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL in .env.production}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./deploy/production/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      dex:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+      frontend:
+        condition: service_started
+    logging: *default-logging
+
+volumes:
+  pgdata:
+  dex_data:
+  clamav_db:
+  api_uploads:
+  backups:
+  caddy_data:
+  caddy_config:
+

@@ -22,7 +22,7 @@ const { DEFAULT_LOCALE, directionFor, resolveLocale, parseLocale } = await load(
 const { applyPreset, sameSettings } = await load("settings");
 const { messages: en } = await load("messages");
 const { messagesFa: fa } = await load("messages.fa");
-const { formatAmount, formatDate, currencyLabel, localizeDigits } = await load("format");
+const { formatAmount, formatBytes, formatDate, currencyLabel, localizeDigits } = await load("format");
 
 function shape(value) {
   if (Array.isArray(value)) return `array(${value.length})`;
@@ -41,10 +41,14 @@ test("the default locale is English, left-to-right", () => {
 test("Persian stays available and right-to-left", () => {
   assert.equal(directionFor("fa"), "rtl");
   assert.equal(fa.nav.catalog, "کاتالوگ محصولات");
+  assert.equal(fa.dashboard.title, "داشبورد");
+  assert.equal(fa.discovery.title, "کشف تأمین‌کننده و موجودی");
+  assert.equal(fa.history.title, "تاریخچهٔ جست‌وجو");
+  assert.equal(fa.settings.title, "تنظیمات سازمان");
 });
 
 test("every UI message section keeps the same shape in English and Persian", () => {
-  for (const section of ["app", "nav", "upload", "catalog", "errors", "admin", "platform", "comparison", "review", "quotations", "rfqs", "customers", "salesRequests", "customerQuotes"]) {
+  for (const section of ["app", "nav", "dashboard", "discovery", "history", "settings", "time", "upload", "catalog", "errors", "admin", "platform", "passwordPolicy", "passwordReset", "comparison", "review", "quotations", "rfqs", "customers", "salesRequests", "customerQuotes"]) {
     // upload.issues / upload.flags are intentionally empty in English (server text is English).
     const strip = (o) => Object.fromEntries(Object.entries(o).filter(([k]) => k !== "issues" && k !== "flags"));
     // quotations.imp.issues: same convention (English falls back to the server's English text).
@@ -78,6 +82,20 @@ test("currency labels never invent or convert currencies", () => {
   assert.equal(currencyLabel("IRR", fa), "ریال (IRR)");
   assert.equal(currencyLabel("IRT", en), "IRT"); // not a stored currency; shown as-is, never relabelled
   assert.equal(currencyLabel(null, en), "");
+});
+
+test("capability and permission messages exist in both languages", () => {
+  assert.match(en.app.moduleUnavailable, /not enabled/i);
+  assert.match(fa.app.moduleUnavailable, /فعال نیست/);
+  assert.match(en.app.permissionDeniedTitle, /do not have access/i);
+  assert.match(fa.app.permissionDeniedTitle, /دسترسی ندارید/);
+
+  for (const word of ["upload & import", "product catalog", "supplier discovery", "search history", "settings"]) {
+    assert.match(en.settings.capabilitiesHint.toLowerCase(), new RegExp(word));
+  }
+  for (const word of ["بارگذاری", "کاتالوگ", "کشف", "تاریخچه", "تنظیمات"]) {
+    assert.match(fa.settings.capabilitiesHint, new RegExp(word));
+  }
 });
 
 test("effective language: personal choice, then organization setting, then English", () => {
@@ -138,4 +156,11 @@ test("dates are shown in the organization's time zone and preferred style", () =
   assert.equal(o("iso", "UTC", { withTime: true }), "2026-09-15 22:30");
   assert.equal(o("persian", "Asia/Tehran"), "۱۴۰۵/۰۶/۲۵");
   assert.equal(formatDate("not a date", { format: "iso", locale: "en", timeZone: "UTC" }), "not a date");
+});
+
+test("backup sizes use readable units and localized digits", () => {
+  assert.equal(formatBytes(512, "en"), "512 B");
+  assert.equal(formatBytes(1536, "en"), "1.5 KB");
+  assert.equal(formatBytes(5 * 1024 * 1024, "en"), "5 MB");
+  assert.equal(formatBytes(1536, "fa"), "۱٫۵ KB");
 });

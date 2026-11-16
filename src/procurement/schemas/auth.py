@@ -2,7 +2,9 @@ import uuid
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
+
+from procurement.schemas.administration import Password
 
 
 class _Out(BaseModel):
@@ -43,3 +45,22 @@ class SelectOrganization(BaseModel):
 
 class LogoutOut(_Out):
     end_session_url: str | None = None
+
+
+class ResetTokenInfoOut(_Out):
+    """What the public reset page may learn from a link before the password is changed."""
+
+    valid: bool
+    email: str | None = None
+    expires_at: datetime | None = None
+
+
+class RedeemResetToken(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    token: str = Field(min_length=20, max_length=200)
+    password: Password
+
+
+class ResetRedeemedOut(_Out):
+    email: str

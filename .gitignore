@@ -3,8 +3,10 @@
 .env.*
 !.env.example
 !.env.staging.example
-# Generated at deploy time from the staging env file; contains the OIDC client secret.
+!.env.production.example
+# Generated at deploy time from the staging/production env file; contains the OIDC client secret.
 deploy/staging/dex.generated.yaml
+deploy/production/dex.generated.yaml
 
 # Python
 .venv/

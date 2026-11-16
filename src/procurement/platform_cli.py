@@ -1,6 +1,7 @@
 """Operator CLI for platform administrators.
 
     python -m procurement.platform_cli grant  user@example.com [--display-name NAME]
+    python -m procurement.platform_cli set-password user@example.com [--generate]
     python -m procurement.platform_cli revoke user@example.com
     python -m procurement.platform_cli list
 
@@ -11,19 +12,102 @@ provider claim confers it. Every change is written to the append-only ``platform
 import argparse
 import asyncio
 import getpass
+import sys
 
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from procurement.core.config import get_settings
+from procurement.core.config import Settings, get_settings
+from procurement.core.passwords import generate_temporary_password, password_issues
 from procurement.db.session import create_engine, create_sessionmaker
 from procurement.models import PlatformAdmin, PlatformAuditEvent, User
+from procurement.services.administration.credentials import PasswordManager
+from procurement.services.administration.dex_store import DexPasswordStore
+
+
+async def _set_password(session: AsyncSession, args: argparse.Namespace, settings: Settings) -> int:
+    """Create the account if needed and write a bcrypt hash into Dex's local password table.
+
+    This is the bootstrap path for a brand-new production deployment: there is no platform
+    administrator yet, so the API reset endpoint cannot be called. Outputting the generated
+    password exactly once mirrors the API's "secret once" contract.
+    """
+    url = settings.dex_password_db_url
+    if url is None:
+        print(
+            "DEX_PASSWORD_DB_URL is not configured: this deployment has no local password store.",
+            file=sys.stderr,
+        )
+        return 2
+    email = args.email.strip().lower()
+    user = (await session.execute(select(User).where(User.email == email))).scalar_one_or_none()
+    if user is None:
+        if not args.display_name:
+            print("Unknown user: pass --display-name to create it.", file=sys.stderr)
+            return 2
+        user = User(email=email, display_name=args.display_name)
+        session.add(user)
+        await session.flush()
+    if not user.is_active:
+        print("User is disabled.", file=sys.stderr)
+        return 2
+
+    if args.generate:
+        plain = generate_temporary_password()
+    elif args.password_stdin:
+        plain = sys.stdin.readline().rstrip("\n")
+    else:
+        plain = getpass.getpass("New password: ")
+        if plain != getpass.getpass("Repeat password: "):
+            print("Passwords do not match.", file=sys.stderr)
+            return 2
+    issues = password_issues(plain)
+    if issues:
+        print("\n".join(issues), file=sys.stderr)
+        return 2
+
+    store = DexPasswordStore(url.get_secret_value())
+    try:
+        manager = PasswordManager(
+            session,
+            store=store,
+            web_base_url=settings.web_base_url,
+            ttl_minutes=settings.password_reset_ttl_minutes,
+        )
+        await manager.set_initial_password(
+            email=user.email, display_name=user.display_name, password=plain
+        )
+        session.add(
+            PlatformAuditEvent(
+                action="platform.admin.password_set",
+                target_type="user",
+                target_id=user.id,
+                details={
+                    "operator": getpass.getuser(),
+                    "channel": "cli",
+                    "generated": bool(args.generate),
+                },
+            )
+        )
+        await session.commit()
+    finally:
+        await store.close()
+
+    if args.generate:
+        print(plain)
+    else:
+        print("password updated")
+    return 0
 
 
 async def run(args: argparse.Namespace) -> int:
-    engine = create_engine(get_settings())
+    settings = get_settings()
+    engine = create_engine(settings)
     maker = create_sessionmaker(engine)
     try:
         async with maker() as session:
+            if args.command == "set-password":
+                return await _set_password(session, args, settings)
             if args.command == "list":
                 rows = (
                     await session.execute(
@@ -99,6 +183,12 @@ def main() -> None:
     revoke = sub.add_parser("revoke")
     revoke.add_argument("email")
     sub.add_parser("list")
+    password = sub.add_parser("set-password")
+    password.add_argument("email")
+    password.add_argument("--display-name")
+    mode = password.add_mutually_exclusive_group()
+    mode.add_argument("--generate", action="store_true", help="print a generated password once")
+    mode.add_argument("--password-stdin", action="store_true", help="read one line from stdin")
     raise SystemExit(asyncio.run(run(parser.parse_args())))
 
 

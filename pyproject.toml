@@ -20,6 +20,7 @@ dependencies = [
     "python-bidi>=0.6",
     "httpx>=0.28.1",
     "pyjwt[crypto]>=2.9",
+    "bcrypt>=4.2",
 ]
 
 [dependency-groups]

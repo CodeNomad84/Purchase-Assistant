@@ -25,17 +25,25 @@ from procurement.models import (
 )
 from procurement.models.enums import MembershipStatus, OrganizationStatus
 from procurement.schemas.administration import (
+    AdminPasswordResetOut,
+    PlatformAdminOut,
     PlatformOrganizationOut,
     ProvisionAdmin,
+    ProvisionedOrganizationOut,
     ProvisionOrganization,
+    ResetAdminPassword,
 )
 from procurement.services.administration.catalogue import ORG_ADMIN_KEY, sync_role_templates
+from procurement.services.administration.credentials import PasswordManager
 
 
 class PlatformAdministration:
-    def __init__(self, session: AsyncSession, actor: PlatformActor) -> None:
+    def __init__(
+        self, session: AsyncSession, actor: PlatformActor, passwords: PasswordManager | None = None
+    ) -> None:
         self._s = session
         self._a = actor
+        self._passwords = passwords
 
     async def list_organizations(self) -> list[PlatformOrganizationOut]:
         orgs = (
@@ -45,7 +53,12 @@ class PlatformAdministration:
         )
         return [await self._out(o) for o in orgs]
 
-    async def provision(self, body: ProvisionOrganization) -> PlatformOrganizationOut:
+    async def provision(self, body: ProvisionOrganization) -> ProvisionedOrganizationOut:
+        if body.first_admin_password is not None and not self._pm_available:
+            raise AppError(
+                ErrorCode.CAPABILITY_DISABLED,
+                "Password management is not configured for this deployment.",
+            )
         org = Organization(name=body.name, slug=body.slug)
         self._s.add(org)
         try:
@@ -55,20 +68,91 @@ class PlatformAdministration:
             raise AppError(
                 ErrorCode.ORGANIZATION_CONFLICT, "An organization with that slug exists."
             ) from exc
-        await self._grant_first_admin(org, body.first_admin_email, body.first_admin_name)
+        owner = await self._grant_first_admin(org, body.first_admin_email, body.first_admin_name)
+        initial_password: str | None = None
+        if self._pm_available:
+            initial_password = await self._pm.set_initial_password(
+                email=owner.email,
+                display_name=owner.display_name,
+                password=body.first_admin_password,
+            )
         self._record(org, "platform.organization.provisioned", {"slug": org.slug})
         await self._s.commit()
-        return await self._out(org)
+        return await self._out(org, initial_admin_password=initial_password)
 
     async def add_admin(
         self, organization_id: uuid.UUID, body: ProvisionAdmin
-    ) -> PlatformOrganizationOut:
+    ) -> ProvisionedOrganizationOut:
         """Provision (or recover) an Organization Admin explicitly, e.g. after a lockout."""
+        if body.password is not None and not self._pm_available:
+            raise AppError(
+                ErrorCode.CAPABILITY_DISABLED,
+                "Password management is not configured for this deployment.",
+            )
         org = await self._org(organization_id)
-        await self._grant_first_admin(org, body.email, body.display_name)
+        user = await self._grant_first_admin(org, body.email, body.display_name)
+        initial_password: str | None = None
+        if self._pm_available:
+            initial_password = await self._pm.set_initial_password(
+                email=user.email, display_name=user.display_name, password=body.password
+            )
         self._record(org, "platform.organization.admin_provisioned", {})
         await self._s.commit()
-        return await self._out(org)
+        return await self._out(org, initial_admin_password=initial_password)
+
+    async def list_admins(self, organization_id: uuid.UUID) -> list[PlatformAdminOut]:
+        await self._org(organization_id)
+        return [
+            PlatformAdminOut(
+                user_id=u.id,
+                email=u.email,
+                display_name=u.display_name,
+                signed_in_before=u.identity_provider is not None,
+            )
+            for u in await self._admins(organization_id)
+        ]
+
+    async def reset_admin_password(
+        self, organization_id: uuid.UUID, body: ResetAdminPassword
+    ) -> AdminPasswordResetOut:
+        """Set a temporary password or issue a single-use link for one of the org's admins."""
+        org = await self._org(organization_id)
+        admins = await self._admins(org.id)
+        if body.email is not None:
+            target = next((u for u in admins if u.email == body.email), None)
+            if target is None:
+                raise AppError(
+                    ErrorCode.NOT_FOUND, "No active administrator with that e-mail address."
+                )
+        elif len(admins) == 1:
+            target = admins[0]
+        elif not admins:
+            raise AppError(ErrorCode.NOT_FOUND, "Organization has no active administrator.")
+        else:
+            raise AppError(
+                ErrorCode.VALIDATION_FAILED,
+                "Organization has several administrators: specify the e-mail address.",
+            )
+        if body.mode == "link":
+            url, expires_at = await self._pm.issue_link(
+                user_id=target.id, email=target.email, organization_id=org.id
+            )
+            self._record(org, "platform.organization.admin_password_reset", {"mode": "link"})
+            await self._s.commit()
+            return AdminPasswordResetOut(
+                mode="link",
+                email=target.email,
+                reset_url=url,
+                expires_at=expires_at,
+            )
+        temporary = await self._pm.set_initial_password(
+            email=target.email, display_name=target.display_name, password=body.password
+        )
+        self._record(org, "platform.organization.admin_password_reset", {"mode": "temporary"})
+        await self._s.commit()
+        return AdminPasswordResetOut(
+            mode="temporary", email=target.email, temporary_password=temporary
+        )
 
     async def set_status(
         self, organization_id: uuid.UUID, status: OrganizationStatus
@@ -86,6 +170,53 @@ class PlatformAdministration:
         return await self._out(org)
 
     # ------------------------------------------------------------------ internals
+    @property
+    def _pm_available(self) -> bool:
+        return self._passwords is not None and self._passwords.available
+
+    @property
+    def _pm(self) -> PasswordManager:
+        if self._passwords is None:
+            raise AppError(
+                ErrorCode.CAPABILITY_DISABLED,
+                "Password management is not configured for this deployment.",
+            )
+        return self._passwords
+
+    async def _admins(self, organization_id: uuid.UUID) -> list[User]:
+        """Active members holding the Organization Admin template role, e-mail ordered."""
+        return list(
+            (
+                await self._s.execute(
+                    select(User)
+                    .join(
+                        OrganizationMembership,
+                        (OrganizationMembership.user_id == User.id)
+                        & (OrganizationMembership.organization_id == organization_id),
+                    )
+                    .join(
+                        UserRoleAssignment,
+                        (UserRoleAssignment.user_id == User.id)
+                        & (UserRoleAssignment.organization_id == organization_id),
+                    )
+                    .join(
+                        Role,
+                        (Role.id == UserRoleAssignment.role_id)
+                        & (Role.organization_id == organization_id),
+                    )
+                    .where(
+                        OrganizationMembership.status == MembershipStatus.ACTIVE,
+                        Role.template_key == ORG_ADMIN_KEY,
+                        User.is_active,
+                    )
+                    .distinct()
+                    .order_by(User.email)
+                )
+            )
+            .scalars()
+            .all()
+        )
+
     async def _org(self, organization_id: uuid.UUID) -> Organization:
         org = (
             await self._s.execute(
@@ -96,7 +227,7 @@ class PlatformAdministration:
             raise AppError(ErrorCode.NOT_FOUND, "Organization not found")
         return org
 
-    async def _grant_first_admin(self, org: Organization, email: str, name: str) -> None:
+    async def _grant_first_admin(self, org: Organization, email: str, name: str) -> User:
         roles = await sync_role_templates(self._s, org.id)
         admin_role = next(r for r in roles if r.template_key == ORG_ADMIN_KEY)
         user = (await self._s.execute(select(User).where(User.email == email))).scalar_one_or_none()
@@ -134,6 +265,7 @@ class PlatformAdministration:
             self._s.add(
                 UserRoleAssignment(organization_id=org.id, user_id=user.id, role_id=admin_role.id)
             )
+        return user
 
     def _record(self, org: Organization, action: str, details: dict[str, object]) -> None:
         self._s.add(
@@ -156,7 +288,9 @@ class PlatformAdministration:
             )
         )
 
-    async def _out(self, org: Organization) -> PlatformOrganizationOut:
+    async def _out(
+        self, org: Organization, *, initial_admin_password: str | None = None
+    ) -> ProvisionedOrganizationOut:
         members = (
             await self._s.execute(
                 select(func.count())
@@ -187,7 +321,7 @@ class PlatformAdministration:
                 )
             )
         ).scalar_one()
-        return PlatformOrganizationOut(
+        return ProvisionedOrganizationOut(
             id=org.id,
             name=org.name,
             slug=org.slug,
@@ -195,4 +329,5 @@ class PlatformAdministration:
             active_members=int(members),
             active_admins=int(admins),
             created_at=org.created_at,
+            initial_admin_password=initial_admin_password,
         )

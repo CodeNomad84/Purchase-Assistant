@@ -184,4 +184,3 @@ class CustomerQuoteRevision(Base):
         ),
         Index("ix_customer_quote_revisions_org_quote", "organization_id", "customer_quote_id"),
     )
-

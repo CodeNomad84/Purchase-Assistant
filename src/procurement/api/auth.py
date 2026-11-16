@@ -23,9 +23,13 @@ from procurement.schemas.auth import (
     AuthSessionOut,
     LogoutOut,
     OrganizationChoice,
+    RedeemResetToken,
+    ResetRedeemedOut,
+    ResetTokenInfoOut,
     SelectOrganization,
     SessionUser,
 )
+from procurement.services.administration.credentials import PasswordManager
 from procurement.services.auth.oidc import AuthFailure, OidcClient, new_secret
 from procurement.services.auth.sessions import (
     consume_login_attempt,
@@ -260,6 +264,47 @@ async def select_organization(
         )
         await session.commit()
     return await current_session(request, session)
+
+
+@router.get("/password-reset", response_model=ResetTokenInfoOut)
+async def inspect_password_reset(
+    request: Request,
+    session: SessionDep,
+    token: Annotated[str, Query(min_length=20, max_length=200)],
+) -> ResetTokenInfoOut:
+    """Public: lets the reset page show the account and whether the link is still usable."""
+    settings: Settings = request.app.state.settings
+    manager = PasswordManager(
+        session,
+        None,
+        request.app.state.password_store,
+        web_base_url=settings.web_base_url,
+        ttl_minutes=settings.password_reset_ttl_minutes,
+    )
+    state = await manager.inspect(token)
+    return ResetTokenInfoOut(
+        valid=state.valid,
+        email=state.email if state.valid else None,
+        expires_at=state.expires_at if state.valid else None,
+    )
+
+
+@router.post("/password-reset", response_model=ResetRedeemedOut)
+async def redeem_password_reset(
+    body: RedeemResetToken, request: Request, session: SessionDep
+) -> ResetRedeemedOut:
+    """Public: redeem a single-use link. All other sessions of the account are invalidated."""
+    settings: Settings = request.app.state.settings
+    manager = PasswordManager(
+        session,
+        None,
+        request.app.state.password_store,
+        web_base_url=settings.web_base_url,
+        ttl_minutes=settings.password_reset_ttl_minutes,
+    )
+    email = await manager.redeem(body.token, body.password)
+    await session.commit()
+    return ResetRedeemedOut(email=email)
 
 
 @router.post("/logout", response_model=LogoutOut)

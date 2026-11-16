@@ -86,3 +86,19 @@ export function currencyLabel(code: string | null | undefined, t: Messages): str
   if (!code) return "";
   return t.currencyLabels[code] ?? code;
 }
+
+const BYTE_UNITS = ["B", "KB", "MB", "GB", "TB"] as const;
+
+/** Approval-sized file sizes, e.g. 1536 -> "1.5 KB"; digits follow the locale. */
+export function formatBytes(bytes: number, locale: Locale): string {
+  let value = Math.max(0, Math.trunc(bytes));
+  let unit = 0;
+  let text = `${value}`;
+  while (value >= 1024 && unit < BYTE_UNITS.length - 1) {
+    value /= 1024;
+    unit += 1;
+    text = (value < 10 ? value.toFixed(1) : `${Math.round(value)}`).replace(/\.0$/, "");
+  }
+  if (locale === "fa") text = text.replace(".", "٫");
+  return `${localizeDigits(text, locale)} ${BYTE_UNITS[unit]}`;
+}

@@ -12,8 +12,12 @@ def test_total_is_recomputed_from_lines() -> None:
         currency="EUR",
         valid_until=date(2099, 1, 1),
         lines=[
-            QuoteLineIn(description="A", quantity=Decimal("10"), unit="pcs", unit_price=Decimal("2.5")),
-            QuoteLineIn(description="B", quantity=Decimal("3"), unit="pcs", unit_price=Decimal("7")),
+            QuoteLineIn(
+                description="A", quantity=Decimal("10"), unit="pcs", unit_price=Decimal("2.5")
+            ),
+            QuoteLineIn(
+                description="B", quantity=Decimal("3"), unit="pcs", unit_price=Decimal("7")
+            ),
         ],
     )
     payload, total = revision_payload(data)
@@ -29,7 +33,9 @@ def test_rounding_is_half_up_to_four_decimals() -> None:
         currency="USD",
         valid_until=date(2099, 1, 1),
         lines=[
-            QuoteLineIn(description="R", quantity=Decimal("3"), unit="pcs", unit_price=Decimal("0.3333")),
+            QuoteLineIn(
+                description="R", quantity=Decimal("3"), unit="pcs", unit_price=Decimal("0.3333")
+            ),
         ],
     )
     _, total = revision_payload(data)

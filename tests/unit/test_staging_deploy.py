@@ -21,8 +21,12 @@ DOMAIN = "demo.example.com"
 SECRET = "unit-test-client-secret-0123456789"
 ADMIN_HASH = "$2b$12$/eDeHGUj.NtzZN7uQmVmTOZe9mRUdP5u3lmGaC2WqsaEh0p2PKxAW"
 SALES_HASH = "$2b$12$BWKmw/36UFIYThqFcbyhrOPxXSXpdZQrrtHEruRP/1MEWcuywg/0C"
-PLACEHOLDERS = ("__STAGING_DOMAIN__", "__OIDC_CLIENT_SECRET__", "__DEX_ADMIN_HASH__",
-                "__DEX_SALES_HASH__")
+PLACEHOLDERS = (
+    "__STAGING_DOMAIN__",
+    "__OIDC_CLIENT_SECRET__",
+    "__DEX_ADMIN_HASH__",
+    "__DEX_SALES_HASH__",
+)
 
 
 def _env_file(tmp_path: Path, *, drop: str | None = None, **overrides: str) -> Path:
@@ -136,9 +140,7 @@ def test_a_non_bcrypt_password_hash_is_refused(tmp_path: Path) -> None:
 
 
 def test_a_missing_value_is_named(tmp_path: Path) -> None:
-    result = _render(
-        _env_file(tmp_path, drop="DEX_ADMIN_HASH"), tmp_path / "dex.generated.yaml"
-    )
+    result = _render(_env_file(tmp_path, drop="DEX_ADMIN_HASH"), tmp_path / "dex.generated.yaml")
 
     assert result.returncode == 2
     assert "missing values" in result.stderr and "DEX_ADMIN_HASH" in result.stderr

@@ -309,9 +309,7 @@ async def _seed_sales(session: AsyncSession, org_id: uuid.UUID, buyer: uuid.UUID
 async def _top_up_sales(session: AsyncSession, org_id: uuid.UUID) -> None:
     """Demo organization only: add the sales sample data to databases seeded before it existed."""
     email = next(email for email, _, role in data.USERS if role == "buyer")
-    buyer = (
-        await session.execute(select(User.id).where(User.email == email))
-    ).scalar_one_or_none()
+    buyer = (await session.execute(select(User.id).where(User.email == email))).scalar_one_or_none()
     if buyer is not None:
         await _seed_sales(session, org_id, buyer)
 

@@ -1,6 +1,6 @@
 """ORM models. Importing this package registers every table on ``Base.metadata``."""
 
-from procurement.models.auth import AuthLoginAttempt, AuthSession
+from procurement.models.auth import AuthLoginAttempt, AuthSession, PasswordResetToken
 from procurement.models.catalog import (
     ExtractionRun,
     Inquiry,
@@ -67,6 +67,7 @@ __all__ = [
     "Organization",
     "OrganizationMembership",
     "OutboxEvent",
+    "PasswordResetToken",
     "Permission",
     "PlatformAdmin",
     "PlatformAuditEvent",

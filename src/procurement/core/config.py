@@ -41,6 +41,17 @@ class Settings(BaseSettings):
     web_base_url: str = "http://localhost:3000"  # where the browser lands after login/logout
     session_idle_minutes: int = 30
     session_absolute_hours: int = 8
+    # Password reset links live for this long and are single use (hash stored, never the token).
+    password_reset_ttl_minutes: int = 30
+    # Dex's local password table (bundled identity provider). Leave unset unless the bundled Dex
+    # uses a SQL database: without it, platform password resets return CAPABILITY_DISABLED instead
+    # of pretending to have changed a credential nobody can use.
+    dex_password_db_url: SecretStr | None = None
+    # On-demand pg_dump output. Mount this on a dedicated named volume in production.
+    backup_dir: str = "var/backups"
+    backup_retention: int = 14
+    pg_dump_path: str = "pg_dump"
+    pg_dump_timeout_seconds: float = 600.0
     # Private upload storage (never under a web-served directory).
     storage_dir: str = "var/uploads"
     max_upload_bytes: int = 20 * 1024 * 1024  # provisional demo limit
@@ -81,6 +92,18 @@ class Settings(BaseSettings):
             if has_issuer and "dev_auth_enabled" not in keys:
                 data = {**data, "dev_auth_enabled": False}
         return data
+
+    @model_validator(mode="after")
+    def _platform_limits(self) -> "Settings":
+        if not (5 <= self.password_reset_ttl_minutes <= 1440):
+            raise ValueError("PASSWORD_RESET_TTL_MINUTES must be between 5 and 1440")
+        if not (1 <= self.backup_retention <= 365):
+            raise ValueError("BACKUP_RETENTION must be between 1 and 365")
+        if self.pg_dump_timeout_seconds <= 0:
+            raise ValueError("PG_DUMP_TIMEOUT_SECONDS must be positive")
+        if not self.backup_dir.strip():
+            raise ValueError("BACKUP_DIR must not be empty")
+        return self
 
     @property
     def oidc_configured(self) -> bool:

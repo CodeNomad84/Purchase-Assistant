@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ApiError, apiGet, apiPut, type Me } from "@/lib/api";
-import { useI18n } from "@/lib/i18n";
-import { messages as en } from "@/lib/messages";
+import { useI18n, useMessagesRef } from "@/lib/i18n";
+import { localizeDigits } from "@/lib/format";
 import {
   applyPreset,
   sameSettings,
@@ -15,10 +15,8 @@ import {
   type PresetsOut,
 } from "@/lib/settings";
 import { useUser } from "@/lib/user";
-import { Alert } from "@/components/ui";
+import { Alert, errorText } from "@/components/ui";
 
-// This page is intentionally English / left-to-right (A2 scope: unrelated pages are not translated).
-const s = en.settings;
 const CONFIGURE = "organization.configure";
 const PROFILES: OperatingProfile[] = ["international", "iran", "custom"];
 const DATE_FORMATS: DateFormat[] = ["locale", "iso", "dmy", "mdy", "persian"];
@@ -35,7 +33,10 @@ function timeZones(): string[] {
 export default function SettingsPage() {
   const { current } = useUser();
   const email = current?.email;
-  const { refreshOrg } = useI18n();
+  const { refreshOrg, t, locale } = useI18n();
+  const messagesRef = useMessagesRef();
+  const s = t.settings;
+  const num = (value: number) => localizeDigits(String(value), locale);
   const [server, setServer] = useState<OrgSettingsOut | null>(null);
   const [draft, setDraft] = useState<OrgSettings | null>(null);
   const [presets, setPresets] = useState<PresetsOut["presets"] | null>(null);
@@ -62,8 +63,8 @@ export default function SettingsPage() {
         setPresets(pr.presets);
         setCanEdit(me.permissions.includes(CONFIGURE));
       })
-      .catch((e: unknown) => setError(e instanceof ApiError ? e.message : s.loadFailed));
-  }, [email]);
+      .catch((e: unknown) => setError(errorText(e, messagesRef.current)));
+  }, [email, messagesRef]);
   useEffect(load, [load]);
 
   if (error && !draft) return <Alert title={s.loadFailed} message={error} onRetry={load} />;
@@ -93,15 +94,15 @@ export default function SettingsPage() {
       refreshOrg();
     } catch (e) {
       if (e instanceof ApiError && e.code === "SETTINGS_CONFLICT") setConflict(true);
-      else setError(e instanceof ApiError ? e.message : en.errors.generic);
+      else setError(errorText(e, messagesRef.current));
     } finally {
       setBusy(false);
     }
   }
 
-  const input = "mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5 disabled:bg-slate-100";
+  const input = "mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-start disabled:bg-slate-100";
   return (
-    <div dir="ltr" lang="en" className="space-y-6 text-left">
+    <div className="space-y-6 text-start">
       <div>
         <h1 className="text-2xl font-semibold">{s.title}</h1>
         <p className="mt-1 max-w-3xl text-sm text-slate-600">{s.intro}</p>
@@ -113,7 +114,7 @@ export default function SettingsPage() {
       )}
       {saved !== null && (
         <p role="status" className="rounded border border-green-200 bg-green-50 p-3 text-sm text-green-900">
-          {s.saved} ({s.version}: {saved})
+          {s.saved} ({s.version}: {num(saved)})
         </p>
       )}
       {conflict && (
@@ -124,7 +125,7 @@ export default function SettingsPage() {
           </button>
         </div>
       )}
-      {error && <Alert title="Could not save" message={error} />}
+      {error && <Alert title={s.saveFailed} message={error} />}
 
       <form
         onSubmit={(e) => {
@@ -183,18 +184,18 @@ export default function SettingsPage() {
             <p className="text-xs text-slate-600 sm:col-span-2">{s.languageRule}</p>
             <label className="block text-sm">
               {s.region}
-              <input className={input} value={draft.region} maxLength={2} onChange={(e) => set("region", e.target.value)} />
+              <input dir="ltr" className={input} value={draft.region} maxLength={2} onChange={(e) => set("region", e.target.value)} />
             </label>
             <label className="block text-sm">
               {s.timeZone}
-              <input className={input} list="time-zones" value={draft.time_zone} onChange={(e) => set("time_zone", e.target.value)} />
+              <input dir="ltr" className={input} list="time-zones" value={draft.time_zone} onChange={(e) => set("time_zone", e.target.value)} />
               <datalist id="time-zones">
                 {zones.map((z) => (<option key={z} value={z} />))}
               </datalist>
             </label>
             <label className="block text-sm">
               {s.currency}
-              <input className={input} value={draft.default_currency} maxLength={3} onChange={(e) => set("default_currency", e.target.value)} />
+              <input dir="ltr" className={input} value={draft.default_currency} maxLength={3} onChange={(e) => set("default_currency", e.target.value)} />
             </label>
             <p className="self-end text-xs text-slate-600">{s.currencyHint}</p>
             <label className="block text-sm">
@@ -243,7 +244,7 @@ export default function SettingsPage() {
           >
             {busy ? s.saving : s.save}
           </button>
-          <span className="text-sm text-slate-600">{s.version}: {server.version}</span>
+          <span className="text-sm text-slate-600">{s.version}: {num(server.version)}</span>
         </div>
       </form>
     </div>

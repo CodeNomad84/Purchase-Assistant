@@ -53,9 +53,7 @@ async def test_provisions_exactly_one_sales_manager(
 ) -> None:
     async with sessionmaker() as session:
         org_id = (
-            await session.execute(
-                select(Organization.id).where(Organization.slug == data.ORG_SLUG)
-            )
+            await session.execute(select(Organization.id).where(Organization.slug == data.ORG_SLUG))
         ).scalar_one()
         user = (
             await session.execute(select(User).where(User.email == staging.SALES_EMAIL))
@@ -129,9 +127,7 @@ async def test_repairs_a_removed_assignment_and_permission(
 ) -> None:
     async with sessionmaker() as session, session.begin():
         org_id = (
-            await session.execute(
-                select(Organization.id).where(Organization.slug == data.ORG_SLUG)
-            )
+            await session.execute(select(Organization.id).where(Organization.slug == data.ORG_SLUG))
         ).scalar_one()
         user_id = (
             await session.execute(select(User.id).where(User.email == staging.SALES_EMAIL))

@@ -1,0 +1,37 @@
+# Production edge: automatic HTTPS (Let's Encrypt), security headers, and one origin for the API,
+# the identity provider and the web UI. No shared demo password: users authenticate through Dex.
+{
+	admin off
+	email {$ACME_EMAIL:ops@example.com}
+	servers {
+		protocols h1 h2 h3
+	}
+}
+
+{$PRODUCTION_DOMAIN} {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	# Dex's discovery document and login flow must be reachable by the browser. It is proxied under
+	# /dex so the OIDC issuer stays on the application origin (no extra DNS record or certificate).
+	handle /dex/* {
+		reverse_proxy dex:5556
+	}
+
+	handle /api/* {
+		reverse_proxy api:8000
+	}
+
+	handle /health* {
+		reverse_proxy api:8000
+	}
+
+	handle {
+		reverse_proxy frontend:3000
+	}
+}

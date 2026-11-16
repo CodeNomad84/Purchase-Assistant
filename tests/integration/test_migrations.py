@@ -52,6 +52,7 @@ EXPECTED_TABLES = {
     "availability_checks",
     "auth_sessions",
     "auth_login_attempts",
+    "password_reset_tokens",  # belongs to a user; organization_id is audit context only
     "organization_memberships",
     "platform_admins",
     "platform_audit_events",

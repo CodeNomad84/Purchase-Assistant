@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { useI18n } from "@/lib/i18n";
+import { accessBlockReason } from "@/lib/access";
+import { useCapabilities, useI18n } from "@/lib/i18n";
 import { parseLocale } from "@/lib/locale";
 import { loginUrl, useUser } from "@/lib/user";
 
@@ -22,14 +23,18 @@ function Centered({ children }: { children: React.ReactNode }) {
 /** Renders nothing protected until the session is verified and an organization is active. */
 function AuthGate({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  // The reset page is public by design: the single-use token is the credential, and redirecting
+  // to sign-in would make a locked-out administrator unable to use the link.
+  const isPublic = pathname === "/reset-password";
   const { status, loginAvailable, authError, organizations, account, selectOrganization, logout } =
     useUser();
   const { t: m } = useI18n();
-  const autoRedirect = status === "anonymous" && loginAvailable && !authError;
+  const autoRedirect = !isPublic && status === "anonymous" && loginAvailable && !authError;
   useEffect(() => {
     if (autoRedirect) window.location.assign(loginUrl(pathname || "/"));
   }, [autoRedirect, pathname]);
 
+  if (isPublic) return <>{children}</>;
   if (status === "authenticated") return <>{children}</>;
   if (status === "loading") {
     return (
@@ -120,70 +125,105 @@ function Shell({ children }: { children: React.ReactNode }) {
     logout,
     selectOrganization,
     permissions,
+    permissionsReady,
+    permissionsFailed,
     isPlatformAdmin,
   } = useUser();
   const [signingOut, setSigningOut] = useState(false);
   const [open, setOpen] = useState(false);
   const { t: m, personal, setPersonal, org } = useI18n();
+  const capabilities = useCapabilities();
+  // Fail open while settings load (or if they cannot be fetched): the API remains authoritative,
+  // and a missing settings response must never hide the whole application.
+  const salesEnabled = capabilities?.sales_enabled ?? true;
+  const procurementEnabled = capabilities?.procurement_enabled ?? true;
+  const blocked = accessBlockReason(
+    pathname,
+    capabilities,
+    permissions,
+    permissionsReady,
+    permissionsFailed,
+  );
+  // Navigation hides permission-gated entries until /me settles. A failed lookup is treated as
+  // unknown (fail open) so a transient error cannot permanently hide allowed areas.
+  const can = (permission: string) => permissionsFailed || permissions.includes(permission);
+  const canAny = (required: readonly string[]) =>
+    permissionsFailed || required.some((permission) => permissions.includes(permission));
+  const permissionsDenied = permissionsReady && !permissionsFailed;
+  const catalogReadDenied = permissionsDenied && !permissions.includes("catalog.read");
   const NAV = [
-    { href: "/", label: m.nav.dashboard, enabled: true },
-    { href: "/upload", label: m.nav.upload, enabled: true },
-    { href: "/catalog", label: m.nav.catalog, enabled: true },
-    { href: "/discovery", label: m.nav.discovery, enabled: true },
+    { href: "/", label: m.nav.dashboard, enabled: true, hidden: catalogReadDenied },
+    { href: "/upload", label: m.nav.upload, enabled: true, hidden: !can("catalog.import") },
+    { href: "/catalog", label: m.nav.catalog, enabled: true, hidden: !can("catalog.read") },
+    {
+      href: "/discovery",
+      label: m.nav.discovery,
+      enabled: true,
+      hidden: catalogReadDenied,
+    },
     {
       href: "/rfqs",
       label: m.nav.rfqs,
       enabled: true,
-      hidden: !permissions.includes("inquiry.read"),
+      hidden: !procurementEnabled || !can("inquiry.read"),
     },
     {
       href: "/quotations",
       label: m.nav.quotations,
       enabled: true,
-      hidden: !permissions.includes("quote.read"),
+      hidden: !procurementEnabled || !can("quote.read"),
     },
     {
       href: "/customers",
       label: m.nav.customers,
       enabled: true,
-      hidden: !permissions.some((p) => ["customer.read", "customer.manage"].includes(p)),
+      hidden: !salesEnabled || !canAny(["customer.read", "customer.manage"]),
     },
     {
       href: "/sales/requests",
       label: m.nav.sales,
       enabled: true,
-      hidden: !permissions.some((p) =>
-        ["customer_quote.read", "customer_quote.manage"].includes(p),
-      ),
+      hidden: !salesEnabled || !canAny(["customer_quote.read", "customer_quote.manage"]),
     },
     {
       href: "/comparison",
       label: m.nav.comparison,
       enabled: true,
-      hidden: !permissions.includes("comparison.read"),
+      hidden: !procurementEnabled || !can("comparison.read"),
     },
     {
       href: "/review",
       label: m.nav.review,
       enabled: true,
-      hidden: !permissions.some((p) =>
-        ["approval.submit", "approval.review", "approval.read_all"].includes(p),
-      ),
+      hidden:
+        !procurementEnabled ||
+        !canAny(["approval.submit", "approval.review", "approval.read_all"]),
     },
-    { href: "/history", label: m.nav.history, enabled: true },
+    { href: "/history", label: m.nav.history, enabled: true, hidden: catalogReadDenied },
     { href: "/settings", label: m.nav.settings, enabled: true },
     {
       href: "/admin/members",
       label: m.nav.members,
       enabled: true,
-      hidden: !permissions.includes("organization.members.read"),
+      hidden: !can("organization.members.read"),
     },
     { href: "/admin/platform", label: m.nav.platform, enabled: true, hidden: !isPlatformAdmin },
+    {
+      href: "/admin/platform/backups",
+      label: m.nav.backups,
+      enabled: true,
+      hidden: !isPlatformAdmin,
+    },
   ].filter((item) => !("hidden" in item && item.hidden));
+  // A platform operator may belong to no tenant at all; keep their own surfaces reachable then.
   const platformOnly = isPlatformAdmin && !organization;
-  const visibleNav = platformOnly ? NAV.filter((item) => item.href === "/admin/platform") : NAV;
+  const visibleNav = platformOnly
+    ? NAV.filter((item) => item.href.startsWith("/admin/platform"))
+    : NAV;
   useEffect(() => {
-    if (platformOnly && pathname !== "/admin/platform") router.replace("/admin/platform");
+    if (platformOnly && !pathname.startsWith("/admin/platform")) {
+      router.replace("/admin/platform");
+    }
   }, [platformOnly, pathname, router]);
 
   const nav = (
@@ -333,7 +373,32 @@ function Shell({ children }: { children: React.ReactNode }) {
           </div>
         )}
         <main id="main" className="mx-auto w-full max-w-6xl flex-1 p-4 md:p-8">
-          {children}
+          {blocked === "capability" ? (
+            <div
+              role="alert"
+              data-testid="capability-disabled"
+              className="rounded border border-amber-200 bg-amber-50 p-4 text-amber-900"
+            >
+              <p className="font-medium">{m.app.moduleUnavailable}</p>
+              <Link href="/" className="mt-2 inline-block underline">
+                {m.nav.dashboard}
+              </Link>
+            </div>
+          ) : blocked === "permission" ? (
+            <div
+              role="alert"
+              data-testid="permission-denied"
+              className="rounded border border-amber-200 bg-amber-50 p-4 text-amber-900"
+            >
+              <p className="font-medium">{m.app.permissionDeniedTitle}</p>
+              <p className="mt-1 text-sm">{m.app.permissionDeniedBody}</p>
+              <Link href="/settings" className="mt-2 inline-block underline">
+                {m.app.permissionDeniedSettings}
+              </Link>
+            </div>
+          ) : (
+            children
+          )}
         </main>
       </div>
     </div>

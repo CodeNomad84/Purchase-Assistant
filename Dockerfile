@@ -30,6 +30,21 @@ ENV PYTHONUNBUFFERED=1 \
     PYTHONPATH=/app/src \
     PATH="/app/.venv/bin:$PATH"
 
+# pg_dump must match the server major version (Postgres 16): a client from a different major can
+# refuse to dump the server. The platform's on-demand backup feature shells out to pg_dump.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl gnupg \
+    && install -d /usr/share/postgresql-common/pgdg \
+    && curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+        -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+    && printf 'deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt %s-pgdg main\n' \
+        "$( . /etc/os-release && echo "$VERSION_CODENAME" )" \
+        > /etc/apt/sources.list.d/pgdg.list \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends postgresql-client-16 \
+    && apt-get purge -y --auto-remove curl gnupg \
+    && rm -rf /var/lib/apt/lists/*
+
 RUN groupadd --gid 10001 app \
     && useradd --uid 10001 --gid 10001 --create-home app
 
@@ -41,8 +56,9 @@ COPY --chown=app:app alembic.ini ./
 COPY --chown=app:app migrations ./migrations
 COPY --chown=app:app docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod 0755 /usr/local/bin/entrypoint.sh \
-    && mkdir -p /app/var/uploads \
-    && chown -R app:app /app/var
+    && mkdir -p /app/var/uploads /app/var/backups \
+    && chown -R app:app /app/var \
+    && chmod 0700 /app/var/uploads /app/var/backups
 
 USER app
 

@@ -32,6 +32,8 @@ from procurement.core.config import Settings, get_settings
 from procurement.core.errors import AppError, ErrorCode
 from procurement.core.logging import configure_logging
 from procurement.db.session import create_engine, create_sessionmaker
+from procurement.services.administration.backups import BackupService
+from procurement.services.administration.dex_store import DexPasswordStore
 from procurement.services.auth.oidc import OidcClient
 from procurement.services.imports.files import LocalFileStorage, build_scanner
 from procurement.services.search.providers.base import SearchProvider
@@ -89,10 +91,17 @@ def create_app(
     configure_logging(settings.log_level, settings.log_json)
     owns_engine = engine is None
     db_engine = engine or create_engine(settings)
+    password_store = (
+        DexPasswordStore(settings.dex_password_db_url.get_secret_value())
+        if settings.dex_password_db_url is not None
+        else None
+    )
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         yield
+        if password_store is not None:
+            await password_store.close()
         if owns_engine:
             await db_engine.dispose()
 
@@ -103,6 +112,8 @@ def create_app(
     app.state.storage = LocalFileStorage(Path(settings.storage_dir))
     app.state.scanner = build_scanner(settings)
     app.state.oidc = OidcClient(settings, oidc_http) if settings.oidc_configured else None
+    app.state.password_store = password_store
+    app.state.backups = BackupService(settings)
     app.state.search_provider = search_provider or build_provider(settings)
     app.add_middleware(SecurityHeadersMiddleware)
     app.add_middleware(

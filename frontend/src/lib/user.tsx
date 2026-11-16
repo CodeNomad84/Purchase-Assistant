@@ -45,6 +45,10 @@ interface UserState {
   authError: string | null;
   /** Live server-side permissions of the active organization (UI hint only; the API enforces). */
   permissions: string[];
+  /** False until the /me permission response has settled; route guards must fail open until then. */
+  permissionsReady: boolean;
+  /** True when /me could not be read. Route guards fail open rather than falsely denying access. */
+  permissionsFailed: boolean;
   isPlatformAdmin: boolean;
 }
 
@@ -64,6 +68,8 @@ const UserContext = createContext<UserState>({
   selectOrganization: async () => {},
   authError: null,
   permissions: [],
+  permissionsReady: false,
+  permissionsFailed: false,
   isPlatformAdmin: false,
 });
 
@@ -104,6 +110,8 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
   const [loaded, setLoaded] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [permissions, setPermissions] = useState<string[]>([]);
+  const [permissionsReady, setPermissionsReady] = useState(false);
+  const [permissionsFailed, setPermissionsFailed] = useState(false);
 
   const applySession = useCallback((s: AuthSession) => {
     setSession(s);
@@ -185,12 +193,25 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!loaded || !identityEmail) {
       setPermissions([]);
+      setPermissionsReady(false);
+      setPermissionsFailed(false);
       return;
     }
     let cancelled = false;
+    setPermissionsReady(false);
+    setPermissionsFailed(false);
     apiGet<Me>("/api/v1/me", identityEmail)
-      .then((me) => !cancelled && setPermissions(me.permissions))
-      .catch(() => !cancelled && setPermissions([]));
+      .then((me) => {
+        if (cancelled) return;
+        setPermissions(me.permissions);
+        setPermissionsFailed(false);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setPermissions([]);
+        setPermissionsFailed(true);
+      })
+      .finally(() => !cancelled && setPermissionsReady(true));
     return () => {
       cancelled = true;
     };
@@ -236,9 +257,11 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
       selectOrganization,
       authError,
       permissions,
+      permissionsReady,
+      permissionsFailed,
       isPlatformAdmin: !!session?.is_platform_admin,
     };
-  }, [session, devUsers, devEmail, loaded, authError, permissions, select, login, logout, selectOrganization]);
+  }, [session, devUsers, devEmail, loaded, authError, permissions, permissionsReady, permissionsFailed, select, login, logout, selectOrganization]);
 
   return <UserContext.Provider value={value}>{children}</UserContext.Provider>;
 }

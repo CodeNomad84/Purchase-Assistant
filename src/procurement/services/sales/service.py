@@ -268,9 +268,7 @@ class SalesService:
         if status is not None:
             conditions.append(SalesRequest.status == status)
         total = (
-            await self._s.execute(
-                select(func.count()).select_from(SalesRequest).where(*conditions)
-            )
+            await self._s.execute(select(func.count()).select_from(SalesRequest).where(*conditions))
         ).scalar_one()
         rows = (
             await self._s.execute(
@@ -379,9 +377,7 @@ class SalesService:
         request = (
             await self._s.execute(
                 select(SalesRequest)
-                .where(
-                    SalesRequest.organization_id == self._org, SalesRequest.id == request_id
-                )
+                .where(SalesRequest.organization_id == self._org, SalesRequest.id == request_id)
                 .with_for_update()
             )
         ).scalar_one_or_none()
@@ -674,9 +670,7 @@ class SalesService:
         if revision is None:
             raise AppError(ErrorCode.SALES_INVALID_STATE, "The quotation has no revision.")
         org_name = (
-            await self._s.execute(
-                select(Organization.name).where(Organization.id == self._org)
-            )
+            await self._s.execute(select(Organization.name).where(Organization.id == self._org))
         ).scalar_one()
         document = build_quote_document(
             organization_name=org_name,
@@ -707,9 +701,7 @@ class SalesService:
         quote = (
             await self._s.execute(
                 select(CustomerQuote)
-                .where(
-                    CustomerQuote.organization_id == self._org, CustomerQuote.id == quote_id
-                )
+                .where(CustomerQuote.organization_id == self._org, CustomerQuote.id == quote_id)
                 .with_for_update()
             )
         ).scalar_one_or_none()
@@ -793,9 +785,3 @@ class SalesService:
             notes=payload.get("notes"),
             created_at=rev.created_at,
         )
-
-
-
-
-
-

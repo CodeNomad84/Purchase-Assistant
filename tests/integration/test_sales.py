@@ -52,7 +52,12 @@ async def test_sales_lifecycle_send_permission_document_and_immutability(world: 
     r = await world.client.post(
         CUSTOMERS,
         headers=b,
-        json={"name": "Acme Trading", "email": "a@acme.test", "currency": "EUR", "country_code": "DE"},
+        json={
+            "name": "Acme Trading",
+            "email": "a@acme.test",
+            "currency": "EUR",
+            "country_code": "DE",
+        },
     )
     assert r.status_code == 201, r.text
     customer = r.json()
@@ -65,7 +70,9 @@ async def test_sales_lifecycle_send_permission_document_and_immutability(world: 
     assert r.status_code == 201, r.text
     request = r.json()
     # The seeded demo organization already holds SR-<year>-0201..; any numeric sequence is fine.
-    assert re.fullmatch(rf"SR-{date.today().year}-\d{{4}}", request["reference"]), request["reference"]
+    assert re.fullmatch(rf"SR-{date.today().year}-\d{{4}}", request["reference"]), request[
+        "reference"
+    ]
     assert request["status"] == "draft" and request["version"] == 1
     assert request["customer_name"] == "Acme Trading"
 
@@ -154,7 +161,9 @@ async def test_sales_lifecycle_send_permission_document_and_immutability(world: 
 async def test_foreign_customer_is_not_found(world: World) -> None:
     b = await buyer(world)
     async with world.sm() as s, s.begin():
-        other = Customer(organization_id=world.other_org, name="Other Co", normalized_name="other co")
+        other = Customer(
+            organization_id=world.other_org, name="Other Co", normalized_name="other co"
+        )
         s.add(other)
         await s.flush()
         other_id = other.id

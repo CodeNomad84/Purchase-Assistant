@@ -7,6 +7,10 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const pages = [
+  "page.tsx",
+  "discovery/page.tsx",
+  "history/page.tsx",
+  "settings/page.tsx",
   "catalog/page.tsx",
   "catalog/[id]/page.tsx",
   "upload/page.tsx",

@@ -17,3 +17,4 @@ var
 work
 *.log
 deploy/staging/dex.generated.yaml
+deploy/production/dex.generated.yaml

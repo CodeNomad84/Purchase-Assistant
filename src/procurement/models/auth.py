@@ -52,3 +52,33 @@ class AuthLoginAttempt(Base):
         UniqueConstraint("state_hash"),
         Index("ix_auth_login_attempts_expires_at", "expires_at"),
     )
+
+
+class PasswordResetToken(Base):
+    """Single-use, expiring password reset link.
+
+    Only the SHA-256 of the random token is stored: a database reader cannot redeem a link. The
+    token itself is generated with 256 bits of entropy, which is why a fast hash (not bcrypt) is
+    appropriate here; the *password* it eventually sets is bcrypt-hashed in the identity store.
+    """
+
+    __tablename__ = "password_reset_tokens"
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    token_hash: Mapped[str] = mapped_column(String(64))
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    organization_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE")
+    )
+    created_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = created_at_col()
+    expires_at: Mapped[datetime]
+    used_at: Mapped[datetime | None]
+
+    __table_args__ = (
+        UniqueConstraint("token_hash"),
+        Index("ix_password_reset_tokens_user_id", "user_id"),
+        Index("ix_password_reset_tokens_expires_at", "expires_at"),
+    )

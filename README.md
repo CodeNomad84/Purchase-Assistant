@@ -191,11 +191,22 @@ Local development keeps using `docker-compose.yml`; the staging stack is
 machine (and what still needs a real hostname) is in
 [docs/milestone-staging-deployment-report.md](docs/milestone-staging-deployment-report.md).
 
+## Production deployment
+
+`docker-compose.prod.yml` is the hardening of the same topology: no demo password or static accounts,
+Dex in its own Postgres database with its built-in local password database, a one-shot `migrate`
+service the
+API waits for, ClamAV, a dedicated `backups` volume, and `pg_dump` 16 in the API image. The full
+runbook (secrets, DNS, first platform administrator, tenant/reset flows, backup/restore, upgrades,
+troubleshooting) is [docs/DEPLOYMENT-PRODUCTION.md](docs/DEPLOYMENT-PRODUCTION.md).
+
 ## NOT production-ready (replace before real deployment)
-- Live login against a real identity provider has **not** been verified here (only an isolated test
-  provider); see `docs/prompt2-final-report.md` for the open items.
-- No rate limiting on login/upload, no user/role administration UI, no TLS termination (deployment concern).
-- Secrets come from `.env` only; use a secret manager in deployment.
+- Local Dex sign-in is verified end-to-end, but connecting an **external/corporate** identity provider
+  still needs a deployment-specific connector and a login test. See
+  `docs/prompt2-final-report.md` for the open items.
+- No rate limiting on login/upload, no organization-level user/role administration UI, and no WAF.
+  TLS is terminated by Caddy in the production stack.
+- Secrets come from `.env.production` only; use a secret manager in deployment.
 - No real supplier communication, purchase orders or payments exist in this demo.
 
 ## Future requirements (planning only)
@@ -212,6 +223,11 @@ only here, never through the API or an identity-provider claim; every change is 
 
 ```bash
 .venv/bin/python -m procurement.platform_cli grant ops@example.com --display-name "Ops"
+.venv/bin/python -m procurement.platform_cli set-password ops@example.com --generate
 .venv/bin/python -m procurement.platform_cli revoke ops@example.com
 .venv/bin/python -m procurement.platform_cli list
 ```
+
+`set-password` is the bootstrap path for a fresh deployment: it writes the bcrypt hash into the
+bundled Dex password table (`DEX_PASSWORD_DB_URL`) and prints a generated password once. Without
+that setting it refuses to run, and the API reports `CAPABILITY_DISABLED` for password operations.
