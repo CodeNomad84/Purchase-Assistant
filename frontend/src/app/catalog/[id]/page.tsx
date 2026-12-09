@@ -5,7 +5,7 @@ import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { apiGet, type ProductDetail } from "@/lib/api";
 import { useI18n, useMessagesRef } from "@/lib/i18n";
-import { currencyLabel, formatAmount } from "@/lib/format";
+import { currencyLabel, formatAmount, localizeDigits } from "@/lib/format";
 import { useUser } from "@/lib/user";
 import { Alert, Badge, errorText, humanize, trimZeros } from "@/components/ui";
 
@@ -141,17 +141,35 @@ export default function ProductDetailPage() {
         </ul>
       </section>
 
-      {data.provenance && (
-        <section aria-labelledby="prov">
+      {data.provenance ? (
+        <section aria-labelledby="prov" className="rounded-lg border border-slate-200 bg-white p-4 text-sm">
           <h2 id="prov" className="text-lg font-semibold">{m.catalog.provenance}</h2>
-          <p className="mt-1 text-sm text-slate-600">
-            Imported from <span className="font-medium">{p.source_name}</span>, row {String(data.provenance.row)}.
-            Original values as read:
-          </p>
-          <pre className="mt-2 overflow-x-auto rounded bg-slate-900 p-3 text-xs text-slate-100">
-            {JSON.stringify(data.provenance.raw_fields, null, 2)}
-          </pre>
+          <p className="mt-1 text-slate-600">{m.catalog.provenanceIntro}</p>
+          <dl className="mt-3 grid gap-3 sm:grid-cols-3">
+            <div>
+              <dt className="text-slate-500">{m.catalog.provenanceJob}</dt>
+              <dd className="break-all font-mono text-xs">{data.provenance.import_job_id ?? m.catalog.unknown}</dd>
+            </div>
+            <div>
+              <dt className="text-slate-500">{m.catalog.provenanceSheet}</dt>
+              <dd>{data.provenance.sheet || m.catalog.unknown}</dd>
+            </div>
+            <div>
+              <dt className="text-slate-500">{m.catalog.provenanceRow}</dt>
+              <dd className="tabular-nums">
+                {data.provenance.row === null ? m.catalog.unknown : localizeDigits(String(data.provenance.row), locale)}
+              </dd>
+            </div>
+          </dl>
+          <details className="mt-3">
+            <summary className="cursor-pointer font-medium">{m.catalog.provenanceRaw}</summary>
+            <pre className="mt-2 overflow-x-auto rounded bg-slate-900 p-3 text-xs text-slate-100" dir="ltr">
+              {JSON.stringify(data.provenance.raw_fields, null, 2)}
+            </pre>
+          </details>
         </section>
+      ) : (
+        <p className="text-sm text-slate-600">{m.catalog.provenanceNone}</p>
       )}
     </div>
   );

@@ -59,6 +59,12 @@ class Supplier(Base):
     email: Mapped[str | None] = mapped_column(String(320))
     country_code: Mapped[str | None] = mapped_column(String(2))
     tax_id: Mapped[str | None] = mapped_column(String(64))
+    # Standing this organization recorded. Never inferred from a search result or a model: an AI
+    # suggestion cannot mark a supplier trusted, and an unknown rating stays NULL.
+    is_trusted: Mapped[bool] = mapped_column(default=False, server_default="false")
+    credit_rating: Mapped[str | None] = mapped_column(String(2))
+    payment_terms: Mapped[str | None] = mapped_column(String(200))
+    incoterms: Mapped[str | None] = mapped_column(String(3))
     is_demo: Mapped[bool] = mapped_column(default=False, server_default="false")
     created_at: Mapped[datetime] = created_at_col()
     updated_at: Mapped[datetime] = updated_at_col()
@@ -74,6 +80,12 @@ class Supplier(Base):
             postgresql_where="tax_id IS NOT NULL",
         ),
         CheckConstraint("country_code IS NULL OR country_code ~ '^[A-Z]{2}$'", name="country_code"),
+        CheckConstraint(
+            "credit_rating IS NULL OR credit_rating IN ('A+', 'A', 'B', 'C')", name="credit_rating"
+        ),
+        CheckConstraint(
+            "incoterms IS NULL OR incoterms IN ('EXW', 'FOB', 'CIF', 'DPU')", name="incoterms"
+        ),
     )
 
 

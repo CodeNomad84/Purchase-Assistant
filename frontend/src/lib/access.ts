@@ -30,6 +30,8 @@ const ROUTES: ReadonlyArray<RouteRule> = [
   // Shared surfaces. Catalog data, import jobs and stored searches stay available regardless of
   // the Sales/Procurement switches.
   { prefix: "/", permissions: ["catalog.read"], exact: true },
+  { prefix: "/assistant", permissions: ["catalog.read"] },
+  { prefix: "/dashboard", permissions: ["catalog.read"], exact: true },
   { prefix: "/upload", permissions: ["catalog.import"] },
   { prefix: "/catalog", permissions: ["catalog.read"] },
   { prefix: "/discovery", permissions: ["catalog.read"] },

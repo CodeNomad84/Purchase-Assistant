@@ -2,10 +2,12 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 
 from procurement.api.deps import PrincipalDep, SessionDep
+from procurement.core.config import Settings
 from procurement.core.errors import AppError, ErrorCode
+from procurement.schemas.ai import AiByokUpdate, AiUsageOut
 from procurement.schemas.organization_settings import (
     Capability,
     OperatingProfile,
@@ -14,6 +16,7 @@ from procurement.schemas.organization_settings import (
     SettingsPresetsOut,
     preset_for,
 )
+from procurement.services.ai.settings import AiSettingsService
 from procurement.services.organization_settings import OrganizationSettingsService
 
 router = APIRouter(prefix="/api/v1/organization", tags=["organization"])
@@ -26,6 +29,16 @@ async def get_settings_service(
 
 
 ServiceDep = Annotated[OrganizationSettingsService, Depends(get_settings_service)]
+
+
+async def get_ai_settings_service(
+    request: Request, principal: PrincipalDep, session: SessionDep
+) -> AiSettingsService:
+    settings: Settings = request.app.state.settings
+    return AiSettingsService(session, principal, settings)
+
+
+AiServiceDep = Annotated[AiSettingsService, Depends(get_ai_settings_service)]
 
 
 @router.get("/settings", response_model=OrganizationSettingsOut)
@@ -45,6 +58,18 @@ async def update_settings(
 @router.get("/settings/presets", response_model=SettingsPresetsOut)
 async def read_presets(_: PrincipalDep) -> SettingsPresetsOut:
     return SettingsPresetsOut(presets={p: preset_for(p) for p in OperatingProfile})
+
+
+@router.get("/ai", response_model=AiUsageOut)
+async def read_ai_usage(service: AiServiceDep) -> AiUsageOut:
+    """Any member may see the meter; no key material is ever returned."""
+    return await service.get()
+
+
+@router.put("/ai", response_model=AiUsageOut)
+async def update_ai_settings(body: AiByokUpdate, service: AiServiceDep) -> AiUsageOut:
+    """Requires ``organization.configure``. A submitted key is stored encrypted, write-only."""
+    return await service.update(body)
 
 
 def require_capability(capability: Capability):  # type: ignore[no-untyped-def]

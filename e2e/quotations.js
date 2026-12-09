@@ -246,12 +246,13 @@ const alert = (page) => page.locator("main").getByRole("alert"); // Next also ha
   }
   {
     const { ctx, page } = await open("admin@demo.example", "/");
-    await check("10. the organization admin (no quote permissions) has no Quotations navigation and gets a refusal", async () => {
+    await check("10. the organization admin carries the quotation permissions: nav entry and list open", async () => {
       await page.getByRole("navigation").first().waitFor({ timeout: 25000 });
       const nav = await page.getByRole("navigation").first().innerText();
       await page.goto(WEB + "/quotations");
-      await alert(page).waitFor({ timeout: 15000 });
-      return (!/Quotations/.test(nav) && /does not permit/.test(await alert(page).innerText())) || nav;
+      await page.getByTestId("quotation-list").waitFor({ timeout: 20000 });
+      const rows = await page.getByTestId("quotation-list").locator("tbody tr").count();
+      return (/Quotations/.test(nav) && rows > 0) || `${nav} rows=${rows}`;
     });
     await ctx.close();
   }

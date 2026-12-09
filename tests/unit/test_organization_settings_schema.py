@@ -10,6 +10,7 @@ from procurement.schemas.organization_settings import (
     OrganizationSettingsUpdate,
     default_settings_document,
     direction_for,
+    dual_profile_preset,
     preset_for,
 )
 
@@ -125,3 +126,59 @@ def test_settings_are_immutable() -> None:
     s = preset_for(OperatingProfile.INTERNATIONAL)
     with pytest.raises(ValidationError):
         s.language = Language.FA  # type: ignore[misc]
+
+
+# ------------------------------------------------------------------ dual business profiles
+def test_a_second_profile_runs_beside_the_primary_one() -> None:
+    s = OrganizationSettings.model_validate(
+        doc(operating_profile="international", second_profile="iran_retail")
+    )
+    assert s.profiles == (OperatingProfile.INTERNATIONAL, OperatingProfile.IRAN_RETAIL)
+    assert s.uses_iranian_profile is True
+    single = preset_for(OperatingProfile.INTERNATIONAL)
+    assert single.second_profile is None and single.profiles == (OperatingProfile.INTERNATIONAL,)
+    assert single.uses_iranian_profile is False
+
+
+def test_the_two_profiles_must_differ() -> None:
+    with pytest.raises(ValidationError, match="must differ"):
+        OrganizationSettings.model_validate(doc(operating_profile="iran", second_profile="iran"))
+
+
+def test_documents_stored_before_dual_profiles_still_validate() -> None:
+    """Deploying must not invalidate a stored document: both new fields carry a default."""
+    legacy = {
+        k: v
+        for k, v in preset_for(OperatingProfile.IRAN).model_dump(mode="json").items()
+        if k not in ("second_profile", "price_denomination")
+    }
+    s = OrganizationSettings.model_validate(legacy)
+    assert s.second_profile is None and s.price_denomination.value == "currency"
+
+
+def test_iranian_retail_preset_prices_in_toman_and_iran_keeps_the_iso_amount() -> None:
+    retail = preset_for(OperatingProfile.IRAN_RETAIL)
+    assert (retail.language, retail.default_currency) == (Language.FA, "IRR")
+    assert retail.price_denomination.value == "toman"
+    assert preset_for(OperatingProfile.IRAN).price_denomination.value == "currency"
+
+
+def test_toman_display_requires_an_iranian_profile() -> None:
+    with pytest.raises(ValidationError, match="Toman pricing needs an Iranian business profile"):
+        OrganizationSettings.model_validate(doc(price_denomination="toman"))
+    ok = OrganizationSettings.model_validate(
+        doc(operating_profile="international", second_profile="iran", price_denomination="toman")
+    )
+    assert ok.price_denomination.value == "toman"
+
+
+def test_dual_profile_preset_is_a_valid_international_plus_retail_starting_point() -> None:
+    s = dual_profile_preset()
+    assert s.profiles == (OperatingProfile.CUSTOM, OperatingProfile.IRAN_RETAIL)
+    assert OrganizationSettings.model_validate(s.model_dump(mode="json")) == s
+
+
+def test_every_profile_has_a_preset() -> None:
+    assert {p: preset_for(p).operating_profile for p in OperatingProfile} == {
+        p: p for p in OperatingProfile
+    }

@@ -19,7 +19,12 @@ class Strict(BaseModel):
 class FileKind(StrEnum):
     CSV = "csv"
     XLSX = "xlsx"
+    XLS = "xls"  # legacy binary Excel workbook (read-only, via xlrd)
+    DOCX = "docx"
     PDF = "pdf"
+    # A scanned/photographed document (PNG/JPEG): there is no text to parse deterministically and
+    # no OCR provider is configured, so it can only be read by a configured vision model.
+    IMAGE = "image"
     UNSUPPORTED = "unsupported"
 
 

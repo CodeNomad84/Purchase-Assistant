@@ -36,7 +36,7 @@ from procurement.models.enums import MembershipStatus
 from procurement.schemas.administration import ProvisionOrganization
 from procurement.seed.run import seed
 from procurement.services.administration.backups import BackupService
-from procurement.services.administration.catalogue import ROLE_TEMPLATES
+from procurement.services.administration.catalogue import OPERATIONAL_PERMISSIONS, ROLE_TEMPLATES
 from procurement.services.administration.dex_store import InMemoryPasswordStore
 from procurement.services.administration.platform import PlatformAdministration
 from tests.integration.test_auth import Env, env, sub_of  # noqa: F401 - fixture reuse
@@ -140,8 +140,14 @@ async def test_role_catalogue_has_all_predefined_roles_and_valid_permissions(sta
     codes = {p["code"] for p in r["permissions"]}
     for role in by_key.values():
         assert set(role["permissions"]) <= codes
-    # job titles/approval duties are not permissions; admins cannot approve by being admins
-    assert "approval.review" not in by_key["organization_admin"]["permissions"]
+    # job titles/approval duties are not permissions; admins cannot approve by being admins, and
+    # sending a customer quotation stays a separate, deliberate act
+    assert not {"approval.review", "inquiry.approve", "customer_quote.send"} & set(
+        by_key["organization_admin"]["permissions"]
+    )
+    # but every operational permission is part of the role by default, so an administrator is
+    # never walled off from searching, uploading, requesting, quoting or managing sales
+    assert set(OPERATIONAL_PERMISSIONS) <= set(by_key["organization_admin"]["permissions"])
     assert "organization.roles.assign" not in by_key["auditor"]["permissions"]
 
 

@@ -30,8 +30,16 @@ REGION_PATTERN: Final = r"^[A-Z]{2}$"  # ISO 3166-1 alpha-2 shape (not checked a
 
 class OperatingProfile(StrEnum):
     INTERNATIONAL = "international"
-    IRAN = "iran"
+    IRAN = "iran"  # business-to-business, in IRR
+    IRAN_RETAIL = "iran_retail"  # domestic retail: identical conventions, priced in Toman
     CUSTOM = "custom"
+
+
+class PriceDenomination(StrEnum):
+    """How an Iranian amount is *shown*. Never a conversion: Toman is IRR / 10 by definition."""
+
+    CURRENCY = "currency"  # show the stored ISO amount as stored (e.g. 1,000,000 IRR)
+    TOMAN = "toman"  # show the same amount as Toman (e.g. 100,000 Toman)
 
 
 class Language(StrEnum):
@@ -80,10 +88,15 @@ class BusinessCapabilities(_Strict):
 class OrganizationSettings(_Strict):
     schema_version: Literal[1]
     operating_profile: OperatingProfile
+    # A second business line (for example: international wholesale) may run alongside the primary
+    # one (for example: Iranian retail). Both presets are kept; the primary one drives defaults.
+    second_profile: OperatingProfile | None = None
     language: Language
     region: StrictStr = Field(pattern=REGION_PATTERN)
     time_zone: StrictStr
     default_currency: StrictStr
+    # Display only: the stored amount and its ISO currency never change.
+    price_denomination: PriceDenomination = PriceDenomination.CURRENCY
     date_format: DateFormat
     number_format: NumberFormat
     business_capabilities: BusinessCapabilities
@@ -101,6 +114,30 @@ class OrganizationSettings(_Strict):
         if value not in ISO_4217:
             raise ValueError("not an ISO 4217 currency code (upper case, e.g. 'USD', 'IRR')")
         return value
+
+    @model_validator(mode="after")
+    def _both_profiles_make_sense(self) -> Self:
+        if self.second_profile is not None and self.second_profile is self.operating_profile:
+            raise ValueError("the second business profile must differ from the primary one")
+        if self.price_denomination is PriceDenomination.TOMAN and not self.uses_iranian_profile:
+            raise ValueError(
+                "Toman pricing needs an Iranian business profile (iran or iran_retail); add one "
+                "rather than changing how another currency is displayed"
+            )
+        return self
+
+    @property
+    def profiles(self) -> tuple[OperatingProfile, ...]:
+        """Every business line this organization runs, primary first."""
+        if self.second_profile is None:
+            return (self.operating_profile,)
+        return (self.operating_profile, self.second_profile)
+
+    @property
+    def uses_iranian_profile(self) -> bool:
+        return any(
+            p in (OperatingProfile.IRAN, OperatingProfile.IRAN_RETAIL) for p in self.profiles
+        )
 
     @property
     def direction(self) -> Literal["ltr", "rtl"]:
@@ -133,15 +170,39 @@ _IRAN: Final = _INTERNATIONAL.model_copy(
         "number_format": NumberFormat.PERSIAN,
     }
 )
+_IRAN_RETAIL: Final = _IRAN.model_copy(
+    update={
+        "operating_profile": OperatingProfile.IRAN_RETAIL,
+        "price_denomination": PriceDenomination.TOMAN,  # domestic prices are quoted in Toman
+    }
+)
 
 
 def preset_for(profile: OperatingProfile) -> OrganizationSettings:
     """Defaults for a profile. ``custom`` starts from the international values."""
     if profile is OperatingProfile.IRAN:
         return _IRAN
+    if profile is OperatingProfile.IRAN_RETAIL:
+        return _IRAN_RETAIL
     if profile is OperatingProfile.CUSTOM:
         return _INTERNATIONAL.model_copy(update={"operating_profile": OperatingProfile.CUSTOM})
     return _INTERNATIONAL
+
+
+def dual_profile_preset() -> OrganizationSettings:
+    """The starting point for an organization that sells internationally and retails in Iran.
+
+    ``custom`` is the primary slot because no single preset describes two businesses; both real
+    presets are carried as ``second_profile``-style choices by the client, and this helper only
+    fixes the combination the two lines share (a currency, a language, a time zone).
+    """
+    return _INTERNATIONAL.model_copy(
+        update={
+            "operating_profile": OperatingProfile.CUSTOM,
+            "second_profile": OperatingProfile.IRAN_RETAIL,
+            "price_denomination": PriceDenomination.TOMAN,
+        }
+    )
 
 
 def default_settings_document() -> dict[str, object]:
@@ -175,8 +236,10 @@ __all__ = [
     "OrganizationSettings",
     "OrganizationSettingsOut",
     "OrganizationSettingsUpdate",
+    "PriceDenomination",
     "SettingsPresetsOut",
     "default_settings_document",
     "direction_for",
+    "dual_profile_preset",
     "preset_for",
 ]

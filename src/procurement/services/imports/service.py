@@ -25,8 +25,9 @@ from procurement.core.errors import AppError, ErrorCode
 from procurement.core.text import normalize_name
 from procurement.legacy.models import FileKind, FileStatus, Issue, ParseOptions, RawRecord
 from procurement.legacy.normalize import load_unit_aliases
-from procurement.legacy.parsers import csv_parser, pdf_parser, xlsx_parser
 from procurement.legacy.parsers.base import ParseResult
+from procurement.legacy.parsers.factory import parser_for
+from procurement.legacy.parsers.header import HeaderScore
 from procurement.models import (
     AuditLog,
     HistoricalQuote,
@@ -43,6 +44,8 @@ from procurement.models.enums import (
 )
 from procurement.schemas.imports import (
     ConfirmRequest,
+    DetectionCommitRequest,
+    DocDetection,
     FieldSpec,
     FileInfo,
     ImportJobListItem,
@@ -53,11 +56,14 @@ from procurement.schemas.imports import (
     PreviewRow,
     ProcessingInfo,
 )
+from procurement.services.ai.metering import AiMeter
 from procurement.services.imports import mapping as mp
+from procurement.services.imports.detect import DetectionInput, detect_document
 from procurement.services.imports.files import (
     MEDIA_TYPES,
     FileStorage,
     MalwareScanner,
+    StoredFile,
     detect_csv_options,
     kind_for,
     safe_display_name,
@@ -70,6 +76,7 @@ from procurement.services.imports.plan import (
     QuoteKey,
     plan_import,
 )
+from procurement.services.imports.reviewed import REVIEWED_MAPPING, parse_reviewed
 from procurement.services.imports.rows import RowResult, normalize_row
 
 logger = logging.getLogger(__name__)
@@ -120,14 +127,25 @@ class Analysis:
 
 
 def parse_file(
-    path: Path, kind: FileKind, sha: str, name: str, options: ParseOptions
+    path: Path,
+    kind: FileKind,
+    sha: str,
+    name: str,
+    options: ParseOptions,
+    header_scorer: HeaderScore | None = None,
 ) -> ParseResult:
-    if kind is FileKind.CSV:
-        parser: Any = csv_parser.CsvParser()
-    elif kind is FileKind.XLSX:
-        parser = xlsx_parser.XlsxParser()
-    else:
-        parser = pdf_parser.PdfParser(None, mp.header_score)  # no OCR provider in this demo
+    """Read one stored file with the parser for its kind.
+
+    ``header_scorer`` enables header-row detection. Catalog CSV/XLSX imports keep the historical
+    first-row behaviour (their previews stay byte-identical), and the smart flows pass their own
+    scorer. A PDF table is only found when its first row is recognised as a header, so a PDF keeps
+    the catalog scorer unless the caller supplies one: without it every table row would be read as
+    data under unnamed ``column_N`` headers.
+    """
+    scorer = header_scorer
+    if scorer is None and kind is FileKind.PDF:
+        scorer = mp.header_score
+    parser = parser_for(kind, header_score=scorer)
     result: ParseResult = parser.parse(path, file_sha256=sha, source_path=name, options=options)
     return result
 
@@ -211,23 +229,7 @@ class ImportService:
                 logger.info("duplicate upload of confirmed import", extra={"job": str(latest.id)})
                 return self._out(latest, doc, duplicate=True)
         else:
-            doc = SourceDocument(
-                organization_id=self._org,
-                origin_ref=display,
-                storage_uri=stored.uri,
-                media_type=MEDIA_TYPES[kind],
-                sha256=stored.sha256,
-                size_bytes=stored.size_bytes,
-                status=DocumentStatus.REGISTERED,
-            )
-            self._s.add(doc)
-            try:
-                await self._s.flush()
-            except IntegrityError:  # concurrent upload of the identical file
-                await self._s.rollback()
-                doc = await self._find_document(stored.sha256)
-                if doc is None:
-                    raise
+            doc = await self._document_for(stored, display, kind)
         options = detect_csv_options(path, encoding) if kind is FileKind.CSV else ParseOptions()
         job = ImportJob(
             organization_id=self._org,
@@ -252,6 +254,184 @@ class ImportService:
             )
         )
         await self._s.commit()
+        return self._out(job, doc)
+
+    # ---------------------------------------------------------------- smart detection
+    async def detect(
+        self, filename: str, chunks: AsyncIterator[bytes], encoding: str | None
+    ) -> DocDetection:
+        """Read an upload and describe it, without creating an import job.
+
+        The file goes through the same storage, size, signature and malware checks as a real
+        upload, but no business row, no job and no plan is created: the user still has to choose
+        the destination and confirm there. The reading itself is audited (type, method, model).
+        """
+        kind = kind_for(filename)
+        display = safe_display_name(filename)
+        scan_result: list[str] = []
+
+        async def scan_temp(tmp: Path) -> None:
+            scan_result.append(await self._scanner.scan(tmp))
+
+        stored, path = await self._storage.save(
+            self._org, chunks, kind, self._settings.max_upload_bytes, inspect=scan_temp
+        )
+        options = detect_csv_options(path, encoding) if kind is FileKind.CSV else ParseOptions()
+        image = path.read_bytes() if kind is FileKind.IMAGE else None
+        detection = await detect_document(
+            DetectionInput(
+                filename=display,
+                kind=kind,
+                sha256=stored.sha256,
+                size_bytes=stored.size_bytes,
+                options=options,
+                path=path,
+                image=image,
+            ),
+            self._settings,
+            AiMeter(self._s, self._settings, self._org, self._p.user_id),
+        )
+        scan = scan_result[0] if scan_result else "not_configured"
+        self._s.add(
+            AuditLog(
+                organization_id=self._org,
+                actor_user_id=self._p.user_id,
+                action="import.detected",
+                entity_type="source_document",
+                details={
+                    "kind": kind.value,
+                    "sha256": stored.sha256,
+                    "doc_type": detection.doc_type,
+                    "confidence": detection.confidence,
+                    "method": detection.method,
+                    "lines": detection.counts.get("lines", 0),
+                    "malware_scan": scan,
+                    "ai_model": detection.ai.model if detection.ai else None,
+                    "ai_outcome": detection.ai.outcome if detection.ai else None,
+                    "prompt_version": detection.ai.prompt_version if detection.ai else None,
+                    "schema_version": detection.ai.schema_version if detection.ai else None,
+                },
+            )
+        )
+        await self._s.commit()
+        return detection
+
+    # ------------------------------------------------------------------ reviewed rows
+    async def commit_reviewed(
+        self, filename: str, chunks: AsyncIterator[bytes], body: DetectionCommitRequest
+    ) -> ImportJobOut:
+        """Import the rows the reviewer approved, exactly as approved.
+
+        The file is uploaded again so the rows keep a real source document (bytes, hash, malware
+        verdict) instead of a claim about one, and ``body.sha256`` must match: rows read from one
+        file can never be committed against a different one. The rows go through
+        ``parse_reviewed`` and therefore through the same normaliser, planner and commit code as
+        every other import - an edited payload is re-validated, never trusted.
+        """
+        kind = kind_for(filename)
+        display = safe_display_name(filename)
+        scan_result: list[str] = []
+
+        async def scan_temp(tmp: Path) -> None:
+            scan_result.append(await self._scanner.scan(tmp))
+
+        try:
+            stored, _ = await self._storage.save(
+                self._org, chunks, kind, self._settings.max_upload_bytes, inspect=scan_temp
+            )
+        except AppError as exc:
+            if exc.code in (ErrorCode.MALWARE_DETECTED, ErrorCode.MALWARE_SCAN_UNAVAILABLE):
+                await self._audit_rejected_upload(display, exc)
+            raise
+        if stored.sha256 != body.sha256:
+            raise AppError(
+                ErrorCode.FILE_CONTENT_MISMATCH,
+                "The file changed after it was read. Read it again and review the new reading.",
+            )
+        scan = scan_result[0] if scan_result else "not_configured"
+        doc = await self._document_for(stored, display, kind)
+        await self._s.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+            {"k": f"import:{self._org}"},
+        )
+        parse = parse_reviewed(body.lines, file_sha256=doc.sha256, source_path=doc.origin_ref)
+        analysis = await self._assess(doc, parse, kind, ParseOptions(), dict(REVIEWED_MAPPING))
+        if analysis.failed or "name" not in analysis.mapping:
+            raise AppError(
+                ErrorCode.IMPORT_INVALID_STATE,
+                "These rows cannot be imported: every row needs a product name.",
+            )
+        counts = analysis.plan.counts()
+        skipped = counts["rows_rejected"] + counts["quotes_blocked"]
+        if skipped and not body.acknowledge_skipped:
+            raise AppError(
+                ErrorCode.IMPORT_INVALID_STATE,
+                f"{counts['rows_rejected']} row(s) cannot be imported and "
+                f"{counts['quotes_blocked']} quote(s) have no matching supplier in the catalog; "
+                "fix them, or acknowledge that they will be skipped.",
+            )
+        if not self._has_work(counts):
+            raise AppError(
+                ErrorCode.IMPORT_INVALID_STATE,
+                "There is nothing new to import: these rows are already in the catalog.",
+            )
+        job = ImportJob(
+            organization_id=self._org,
+            source_document_id=doc.id,
+            status=ImportJobStatus.PREVIEW,
+            target=TARGET,
+            column_mapping={
+                "fields": dict(REVIEWED_MAPPING),
+                "options": ParseOptions().model_dump(),
+            },
+            created_by_user_id=self._p.user_id,
+        )
+        self._s.add(job)
+        await self._s.flush()
+        provenance = await self._detection_provenance(doc.sha256)
+        self._apply_analysis(
+            job,
+            doc,
+            analysis,
+            scan,
+            method="reviewed rows",
+            llm_used=bool(provenance and provenance.get("ai_outcome") == "accepted"),
+            # The stored document was not re-read by a parser here: keep the reader that actually
+            # produced its provenance instead of overwriting it with this synthetic one.
+            document=False,
+        )
+        doc.status = DocumentStatus.PARSED
+        try:
+            summary = await self._commit_plan(job, doc, analysis)
+            job.status = ImportJobStatus.CONFIRMED
+            job.confirmed_at = utcnow()
+            job.summary = summary
+            self._s.add(
+                self._audit(
+                    "import.confirmed",
+                    job.id,
+                    {
+                        **summary,
+                        "source": "reviewed_rows",
+                        "sha256": doc.sha256,
+                        "rows_reviewed": len(body.lines),
+                        **(provenance or {}),
+                    },
+                )
+            )
+            await self._s.commit()
+        except IntegrityError as exc:
+            await self._s.rollback()
+            logger.warning(
+                "reviewed import conflict",
+                exc_info=exc,
+                extra={"job": str(job.id), "error": type(exc).__name__},
+            )
+            raise AppError(
+                ErrorCode.IMPORT_CONFLICT,
+                "The catalog changed while importing. Nothing was imported; refresh and retry.",
+            ) from exc
+        logger.info("reviewed rows imported", extra={"job": str(job.id), **summary})
         return self._out(job, doc)
 
     # ------------------------------------------------------------------ preview
@@ -396,6 +576,59 @@ class ImportService:
             )
         ).scalar_one_or_none()
 
+    async def _document_for(
+        self, stored: StoredFile, display: str, kind: FileKind
+    ) -> SourceDocument:
+        """The stored document for these bytes, created once per (organization, hash)."""
+        doc = await self._find_document(stored.sha256)
+        if doc is not None:
+            return doc
+        doc = SourceDocument(
+            organization_id=self._org,
+            origin_ref=display,
+            storage_uri=stored.uri,
+            media_type=MEDIA_TYPES[kind],
+            sha256=stored.sha256,
+            size_bytes=stored.size_bytes,
+            status=DocumentStatus.REGISTERED,
+        )
+        self._s.add(doc)
+        try:
+            await self._s.flush()
+        except IntegrityError:  # concurrent upload of the identical file
+            await self._s.rollback()
+            existing = await self._find_document(stored.sha256)
+            if existing is None:
+                raise
+            return existing
+        return doc
+
+    async def _detection_provenance(self, sha: str) -> dict[str, Any] | None:
+        """Who read this file, taken from the audit trail ``detect`` wrote for it.
+
+        The reviewer commits the rows, not the reader: the reader is looked up server-side, so a
+        model or prompt version merely claimed by a client can never enter the audit trail as fact.
+        """
+        details = (
+            await self._s.execute(
+                select(AuditLog.details)
+                .where(
+                    AuditLog.organization_id == self._org,
+                    AuditLog.action == "import.detected",
+                    AuditLog.details["sha256"].astext == sha,
+                )
+                .order_by(AuditLog.created_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if not isinstance(details, dict):
+            return None
+        found: dict[str, Any] = {"reader": details.get("method")}
+        for key in ("doc_type", "ai_model", "ai_outcome", "prompt_version", "schema_version"):
+            if details.get(key) is not None:
+                found[key] = details[key]
+        return found
+
     async def _latest_job(self, doc_id: uuid.UUID) -> ImportJob | None:
         return (
             await self._s.execute(
@@ -504,6 +737,17 @@ class ImportService:
         mapping_override: dict[str, str] | None,
     ) -> Analysis:
         parse = await asyncio.to_thread(parse_file, path, kind, doc.sha256, doc.origin_ref, options)
+        return await self._assess(doc, parse, kind, options, mapping_override)
+
+    async def _assess(
+        self,
+        doc: SourceDocument,
+        parse: ParseResult,
+        kind: FileKind,
+        options: ParseOptions,
+        mapping_override: dict[str, str] | None,
+    ) -> Analysis:
+        """Normalise, plan and check one parse result (from a file, or from reviewed rows)."""
         records: list[RawRecord] = parse.records
         file_errors = list(parse.errors)
         failed = parse.status in _PARSE_FAILURES
@@ -571,7 +815,22 @@ class ImportService:
             names,
         )
 
-    def _apply_analysis(self, job: ImportJob, doc: SourceDocument, a: Analysis, scan: str) -> None:
+    def _apply_analysis(
+        self,
+        job: ImportJob,
+        doc: SourceDocument,
+        a: Analysis,
+        scan: str,
+        *,
+        method: str = "deterministic parser",
+        llm_used: bool = False,
+        document: bool = True,
+    ) -> None:
+        """Store the recomputable preview on the job.
+
+        ``document`` is False when the parse result did not come from the stored file (reviewed
+        rows): the document's own reader, status and errors are then left exactly as they were.
+        """
         counts = a.plan.counts()
         issue_counter: Counter[str] = Counter()
         for rp in a.plan.rows:
@@ -625,9 +884,9 @@ class ImportService:
                 parse_status=parse.status.value,
             ),
             processing=ProcessingInfo(
-                method="deterministic parser",
+                method=method,
                 ocr_used=False,
-                llm_used=False,
+                llm_used=llm_used,
                 malware_scan=scan,
             ),
             options=ParseOptionsOut(
@@ -658,10 +917,11 @@ class ImportService:
         }
         if a.failed:
             job.status = ImportJobStatus.FAILED
-        doc.status = _DOC_STATUS[parse.status]
-        doc.parser_name = parse.parser_name
-        doc.parser_version = parse.parser_version
-        doc.processing_errors = [i.model_dump() for i in a.file_errors]
+        if document:
+            doc.status = _DOC_STATUS[parse.status]
+            doc.parser_name = parse.parser_name
+            doc.parser_version = parse.parser_version
+            doc.processing_errors = [i.model_dump() for i in a.file_errors]
 
     @staticmethod
     def _select_rows(plan: ImportPlan) -> list[Any]:

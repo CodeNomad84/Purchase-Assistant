@@ -3,6 +3,7 @@ storage isolation. The scanner is a protocol-compatible fake server - real ClamA
 separately and reported as such."""
 
 import io
+import logging
 import zipfile
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -19,7 +20,11 @@ from procurement.core.errors import AppError, ErrorCode
 from procurement.models import AuditLog, ImportJob, Organization, SourceDocument
 from procurement.seed.run import seed
 from procurement.services.imports.clamd import ClamdScanner, parse_address
-from procurement.services.imports.files import NotConfiguredScanner, build_scanner
+from procurement.services.imports.files import (
+    DisabledScanner,
+    NotConfiguredScanner,
+    build_scanner,
+)
 from tests.support.fake_clamd import EICAR, FakeClamd
 
 CSV = b"name,supplier,price,currency,uom\nHex bolt M10x50,Acme Fasteners,1.25,USD,pcs\n"
@@ -111,6 +116,27 @@ def test_scanner_factory() -> None:
         build_scanner(Settings(clamd_address="clamav:3310", **base)),  # type: ignore[arg-type]
         ClamdScanner,
     )
+
+
+def test_scanner_switch_defaults_on_and_is_configurable(monkeypatch: pytest.MonkeyPatch) -> None:
+    base = {"database_url": "postgresql+asyncpg://u:p@h/d", "_env_file": None}
+    assert Settings(**base).malware_scan_enabled is True  # type: ignore[arg-type]
+    # The kill switch is an environment setting, not merely a constructor argument.
+    monkeypatch.setenv("MALWARE_SCAN_ENABLED", "false")
+    disabled = Settings(clamd_address="clamav:3310", **base)  # type: ignore[arg-type]
+    assert disabled.malware_scan_enabled is False
+    assert isinstance(build_scanner(disabled), DisabledScanner)
+
+
+async def test_disabled_scanner_skips_and_logs_without_a_verdict(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    data = b"name,price\nHex bolt,1.25\n"
+    with caplog.at_level(logging.WARNING, logger="procurement.services.imports.files"):
+        assert await DisabledScanner().scan(write(tmp_path, data)) == "skipped"
+    record = next(r for r in caplog.records if r.getMessage() == "malware_scan_skipped")
+    assert record.scanner == "disabled" and record.size_bytes == len(data)
+    assert "Hex bolt" not in caplog.text  # the log carries no file content
 
 
 @pytest.mark.parametrize("env", ["staging", "production"])
@@ -375,3 +401,63 @@ async def test_without_a_scanner_preview_says_so(
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
         r = await upload(c, "ok.csv", CSV)
         assert r.json()["preview"]["processing"]["malware_scan"] == "not_configured"
+
+
+@pytest.fixture
+async def unscanned_api(
+    database_url: str,
+    engine: AsyncEngine,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    clamd: FakeClamd,
+    tmp_path: Path,
+) -> AsyncIterator[tuple[httpx.AsyncClient, Path]]:
+    """The API with MALWARE_SCAN_ENABLED=false, still pointed at a (fake) clamd."""
+    async with sessionmaker() as session, session.begin():
+        await seed(session)
+    storage = tmp_path / "uploads"
+    settings = Settings(
+        database_url=database_url,
+        _env_file=None,
+        storage_dir=str(storage),
+        clamd_address=clamd.address,
+        malware_scan_enabled=False,
+        max_upload_bytes=200_000,
+    )
+    app = create_app(settings, engine=engine)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+        yield c, storage
+
+
+async def test_disabled_scanning_accepts_uploads_without_contacting_clamd(
+    unscanned_api: Any, clamd: FakeClamd
+) -> None:
+    c, root = unscanned_api
+    r = await upload(c, "ok.csv", CSV)
+    assert r.status_code == 201, r.text
+    assert r.json()["preview"]["processing"]["malware_scan"] == "skipped"
+    assert clamd.connections == 0 and clamd.received == []
+    assert len(stored_files(root)) == 1
+    # Only the verdict is waived: content the scanner would flag is now accepted deliberately.
+    flagged = await upload(c, "eicar.csv", CSV + EICAR)
+    assert flagged.status_code == 201, flagged.text
+    assert flagged.json()["preview"]["processing"]["malware_scan"] == "skipped"
+    assert clamd.connections == 0
+
+
+@pytest.mark.parametrize(
+    ("name", "data", "status", "code"),
+    [
+        ("evil.exe", CSV, 415, "UNSUPPORTED_FILE_TYPE"),
+        ("big.csv", b"a,b\n" + b"x" * 400_000, 413, "FILE_TOO_LARGE"),
+        ("fake.pdf", CSV, 422, "FILE_CONTENT_MISMATCH"),
+    ],
+    ids=["extension", "size", "content"],
+)
+async def test_disabled_scanning_still_enforces_the_file_policy(
+    unscanned_api: Any, name: str, data: bytes, status: int, code: str
+) -> None:
+    c, root = unscanned_api
+    r = await upload(c, name, data)
+    assert r.status_code == status, r.text
+    assert r.json()["error"]["code"] == code
+    assert stored_files(root) == []

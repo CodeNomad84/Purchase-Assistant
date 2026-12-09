@@ -11,7 +11,9 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from procurement.api import (
     administration,
+    alerts,
     approval,
+    assistant,
     auth,
     catalog,
     comparison,
@@ -37,7 +39,7 @@ from procurement.services.administration.dex_store import DexPasswordStore
 from procurement.services.auth.oidc import OidcClient
 from procurement.services.imports.files import LocalFileStorage, build_scanner
 from procurement.services.search.providers.base import SearchProvider
-from procurement.services.search.providers.factory import build_provider
+from procurement.services.search.providers.factory import build_provider, build_providers
 
 _STATUS = {
     ErrorCode.UNAUTHENTICATED: 401,
@@ -61,6 +63,10 @@ _STATUS = {
     ErrorCode.MALWARE_SCAN_UNAVAILABLE: 503,
     ErrorCode.AUTH_FAILED: 401,
     ErrorCode.AUTH_NOT_CONFIGURED: 503,
+    ErrorCode.PASSKEY_UNAVAILABLE: 503,
+    ErrorCode.PASSKEY_FAILED: 401,
+    ErrorCode.PASSKEY_CONFLICT: 409,
+    ErrorCode.AI_QUOTA_EXCEEDED: 429,
     ErrorCode.PRIVILEGE_ESCALATION: 403,
     ErrorCode.LAST_ADMIN: 409,
     ErrorCode.MEMBER_CONFLICT: 409,
@@ -85,6 +91,7 @@ def create_app(
     settings: Settings | None = None,
     engine: AsyncEngine | None = None,
     search_provider: SearchProvider | None = None,
+    free_search_provider: SearchProvider | None = None,
     oidc_http: httpx.AsyncClient | None = None,
 ) -> FastAPI:
     settings = settings or get_settings()
@@ -114,7 +121,13 @@ def create_app(
     app.state.oidc = OidcClient(settings, oidc_http) if settings.oidc_configured else None
     app.state.password_store = password_store
     app.state.backups = BackupService(settings)
-    app.state.search_provider = search_provider or build_provider(settings)
+    if search_provider is None and free_search_provider is None:
+        # Production path: both engines come from settings, so ``mode="free"`` always has a home.
+        app.state.search_provider, app.state.free_search_provider = build_providers(settings)
+    else:
+        # Injected providers (tests): only what was handed in, so no test accidentally goes online.
+        app.state.search_provider = search_provider or build_provider(settings)
+        app.state.free_search_provider = free_search_provider
     app.add_middleware(SecurityHeadersMiddleware)
     app.add_middleware(
         BodySizeLimitMiddleware,
@@ -146,6 +159,8 @@ def create_app(
     app.include_router(quotation_imports.router)
     app.include_router(rfqs.router)
     app.include_router(sales.router)
+    app.include_router(alerts.router)
+    app.include_router(assistant.router)
 
     @app.exception_handler(AppError)
     async def _app_error(_: Request, exc: AppError) -> JSONResponse:

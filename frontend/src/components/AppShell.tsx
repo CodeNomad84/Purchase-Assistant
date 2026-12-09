@@ -7,6 +7,8 @@ import { accessBlockReason } from "@/lib/access";
 import { useCapabilities, useI18n } from "@/lib/i18n";
 import { parseLocale } from "@/lib/locale";
 import { loginUrl, useUser } from "@/lib/user";
+import { PasskeyError } from "@/lib/webauthn";
+import { AiQuotaBadge } from "@/components/AiQuotaBadge";
 
 function isActive(pathname: string, href: string): boolean {
   return href === "/" ? pathname === "/" : pathname.startsWith(href);
@@ -26,13 +28,45 @@ function AuthGate({ children }: { children: React.ReactNode }) {
   // The reset page is public by design: the single-use token is the credential, and redirecting
   // to sign-in would make a locked-out administrator unable to use the link.
   const isPublic = pathname === "/reset-password";
-  const { status, loginAvailable, authError, organizations, account, selectOrganization, logout } =
+  const { status, loginAvailable, passkeyLoginAvailable, passkeyLogin, authError, organizations, account, selectOrganization, logout } =
     useUser();
   const { t: m } = useI18n();
-  const autoRedirect = !isPublic && status === "anonymous" && loginAvailable && !authError;
+  const [passkeyEmail, setPasskeyEmail] = useState("");
+  const [passkeyBusy, setPasskeyBusy] = useState(false);
+  const [passkeyError, setPasskeyError] = useState<string | null>(null);
+  // With a passkey available we show the chooser instead of bouncing straight to the identity
+  // provider, otherwise the passkey button would never be reachable.
+  const autoRedirect =
+    !isPublic &&
+    status === "anonymous" &&
+    loginAvailable &&
+    !passkeyLoginAvailable &&
+    !authError;
   useEffect(() => {
     if (autoRedirect) window.location.assign(loginUrl(pathname || "/"));
   }, [autoRedirect, pathname]);
+
+  async function signInWithPasskey() {
+    setPasskeyBusy(true);
+    setPasskeyError(null);
+    try {
+      const destination = await passkeyLogin(passkeyEmail, pathname || "/");
+      window.location.assign(destination || "/");
+    } catch (e) {
+      if (e instanceof PasskeyError) {
+        setPasskeyError(
+          e.kind === "cancelled"
+            ? m.auth.passkeys.errors.cancelled
+            : e.kind === "unsupported"
+              ? m.auth.passkeys.errors.unsupported
+              : m.auth.passkeys.errors.failed,
+        );
+      } else {
+        setPasskeyError(m.auth.passkeys.errors.failed);
+      }
+      setPasskeyBusy(false);
+    }
+  }
 
   if (isPublic) return <>{children}</>;
   if (status === "authenticated") return <>{children}</>;
@@ -86,16 +120,54 @@ function AuthGate({ children }: { children: React.ReactNode }) {
           {message}
         </p>
       )}
-      {loginAvailable ? (
+      {(loginAvailable || passkeyLoginAvailable) ? (
         <>
           <p className="text-sm text-slate-600">{m.auth.signInIntro}</p>
-          <button
-            type="button"
-            className="rounded bg-blue-700 px-4 py-2 font-medium text-white hover:bg-blue-800"
-            onClick={() => window.location.assign(loginUrl("/"))}
-          >
-            {m.auth.signIn}
-          </button>
+          {loginAvailable && (
+            <button
+              type="button"
+              className="rounded bg-blue-700 px-4 py-2 font-medium text-white hover:bg-blue-800"
+              onClick={() => window.location.assign(loginUrl("/"))}
+            >
+              {m.auth.signIn}
+            </button>
+          )}
+          {passkeyLoginAvailable && (
+            <form
+              className="space-y-2 border-t border-slate-200 pt-4"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void signInWithPasskey();
+              }}
+            >
+              <h2 className="font-medium">{m.auth.passkeys.title}</h2>
+              <p className="text-sm text-slate-600">{m.auth.passkeys.intro}</p>
+              <label className="block text-sm">
+                {m.auth.passkeys.emailLabel}
+                <input
+                  type="email"
+                  dir="ltr"
+                  autoComplete="username webauthn"
+                  className="mt-1 w-full rounded border border-slate-300 px-2 py-1.5"
+                  value={passkeyEmail}
+                  onChange={(e) => setPasskeyEmail(e.target.value)}
+                />
+              </label>
+              <p className="text-xs text-slate-500">{m.auth.passkeys.emailHint}</p>
+              {passkeyError && (
+                <p role="alert" className="rounded border border-red-200 bg-red-50 p-2 text-sm text-red-800">
+                  {passkeyError}
+                </p>
+              )}
+              <button
+                type="submit"
+                disabled={passkeyBusy}
+                className="rounded border border-slate-500 px-4 py-2 font-medium disabled:opacity-50"
+              >
+                {passkeyBusy ? m.auth.passkeys.signingIn : m.auth.passkeys.signIn}
+              </button>
+            </form>
+          )}
         </>
       ) : (
         !message && <p className="text-sm text-slate-600">{m.auth.errors.unavailable}</p>
@@ -152,7 +224,8 @@ function Shell({ children }: { children: React.ReactNode }) {
   const permissionsDenied = permissionsReady && !permissionsFailed;
   const catalogReadDenied = permissionsDenied && !permissions.includes("catalog.read");
   const NAV = [
-    { href: "/", label: m.nav.dashboard, enabled: true, hidden: catalogReadDenied },
+    { href: "/", label: m.nav.assistant, enabled: true, hidden: catalogReadDenied },
+    { href: "/dashboard", label: m.nav.dashboard, enabled: true, hidden: catalogReadDenied },
     { href: "/upload", label: m.nav.upload, enabled: true, hidden: !can("catalog.import") },
     { href: "/catalog", label: m.nav.catalog, enabled: true, hidden: !can("catalog.read") },
     {
@@ -273,12 +346,6 @@ function Shell({ children }: { children: React.ReactNode }) {
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <div
-          role="note"
-          className="bg-amber-100 px-4 py-2 text-center text-xs font-semibold text-amber-900"
-        >
-          {m.app.demoBanner}
-        </div>
         <header className="flex items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3">
           <button
             type="button"
@@ -351,6 +418,7 @@ function Shell({ children }: { children: React.ReactNode }) {
               </button>
             </div>
           )}
+          <AiQuotaBadge email={current?.email ?? null} />
           <label className="flex items-center gap-2 text-sm">
             <span className="sr-only text-slate-600 sm:not-sr-only">{m.app.language}</span>
             <select

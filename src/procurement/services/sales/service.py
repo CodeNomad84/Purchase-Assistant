@@ -14,7 +14,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from procurement.api.deps import Principal
@@ -64,6 +64,7 @@ MANAGE_CUSTOMER = "customer.manage"
 READ_QUOTE = "customer_quote.read"
 MANAGE_QUOTE = "customer_quote.manage"
 SEND_QUOTE = "customer_quote.send"
+CONFIDENTIAL = "confidential.read_all"
 PAGE_MAX = 100
 
 
@@ -76,6 +77,40 @@ class SalesService:
         self._s = session
         self._p = principal
         self._org = principal.organization_id
+
+    # --------------------------------------------------------------- confidentiality
+    def _may_read_private(self) -> bool:
+        return CONFIDENTIAL in self._p.permissions
+
+    def _visible_requests(self) -> Any:
+        """Confidential requests are visible to their creator and to the executive level only.
+
+        Applied to every read path (list, detail, lock, quotations) so an id can never be used to
+        peek at a request the caller may not see: a hidden request is indistinguishable from a
+        missing one.
+        """
+        if self._may_read_private():
+            return true()
+        return or_(
+            SalesRequest.is_private.is_(False),
+            SalesRequest.created_by_user_id == self._p.user_id,
+        )
+
+    def _visible_quotes(self) -> Any:
+        """A quotation is only as visible as the request it belongs to."""
+        return (
+            select(SalesRequest.id)
+            .where(
+                SalesRequest.organization_id == CustomerQuote.organization_id,
+                SalesRequest.id == CustomerQuote.sales_request_id,
+                self._visible_requests(),
+            )
+            .exists()
+        )
+
+    def _may_toggle_private(self, request: SalesRequest) -> bool:
+        """The creator decides who may see their request; the executive level may overrule."""
+        return self._may_read_private() or request.created_by_user_id == self._p.user_id
 
     async def _next_reference(self) -> str:
         # Serialize per organization so two concurrent requests cannot mint the same number.
@@ -235,6 +270,7 @@ class SalesService:
             description=body.description,
             origin=body.origin,
             currency=body.currency,
+            is_private=body.is_private,
             created_by_user_id=self._p.user_id,
         )
         self._s.add(request)
@@ -256,7 +292,10 @@ class SalesService:
     ) -> SalesRequestPage:
         self._p.require(READ_QUOTE)
         limit = max(1, min(limit, PAGE_MAX))
-        conditions: list[Any] = [SalesRequest.organization_id == self._org]
+        conditions: list[Any] = [
+            SalesRequest.organization_id == self._org,
+            self._visible_requests(),
+        ]
         if q and q.strip():
             pattern = _like(q.strip())
             conditions.append(
@@ -295,6 +334,7 @@ class SalesService:
                     customer_name=cname,
                     status=r.status,
                     origin=r.origin,
+                    is_private=r.is_private,
                     created_at=r.created_at,
                     updated_at=r.updated_at,
                 )
@@ -319,6 +359,13 @@ class SalesService:
             raise AppError(ErrorCode.SALES_INVALID_STATE, "Only draft requests are editable.")
         if request.version != body.expected_version:
             raise AppError(ErrorCode.SALES_CONFLICT, "The request changed; reload and retry.")
+        if body.is_private is not None and body.is_private != request.is_private:
+            if not self._may_toggle_private(request):
+                raise AppError(
+                    ErrorCode.FORBIDDEN,
+                    "Only the creator or an executive can change a request's confidentiality.",
+                )
+            request.is_private = body.is_private
         request.title = body.title
         request.description = body.description
         request.currency = body.currency
@@ -362,10 +409,17 @@ class SalesService:
         return await self._request_out(request, can_edit=False)
 
     async def _request(self, request_id: uuid.UUID) -> SalesRequest:
+        return await self.visible_request(request_id)
+
+    async def visible_request(self, request_id: uuid.UUID) -> SalesRequest:
+        """The request, when this caller may see it. A confidential request they may not see is
+        reported exactly like a missing one, so an id can never confirm that it exists."""
         request = (
             await self._s.execute(
                 select(SalesRequest).where(
-                    SalesRequest.organization_id == self._org, SalesRequest.id == request_id
+                    SalesRequest.organization_id == self._org,
+                    SalesRequest.id == request_id,
+                    self._visible_requests(),
                 )
             )
         ).scalar_one_or_none()
@@ -377,7 +431,11 @@ class SalesService:
         request = (
             await self._s.execute(
                 select(SalesRequest)
-                .where(SalesRequest.organization_id == self._org, SalesRequest.id == request_id)
+                .where(
+                    SalesRequest.organization_id == self._org,
+                    SalesRequest.id == request_id,
+                    self._visible_requests(),
+                )
                 .with_for_update()
             )
         ).scalar_one_or_none()
@@ -525,6 +583,7 @@ class SalesService:
             status=request.status,
             version=request.version,
             currency=request.currency,
+            is_private=request.is_private,
             quotes=quote_links,
             can_edit=can_edit,
             allowed_actions=self._allowed_actions(request.status),
@@ -689,7 +748,9 @@ class SalesService:
         quote = (
             await self._s.execute(
                 select(CustomerQuote).where(
-                    CustomerQuote.organization_id == self._org, CustomerQuote.id == quote_id
+                    CustomerQuote.organization_id == self._org,
+                    CustomerQuote.id == quote_id,
+                    self._visible_quotes(),
                 )
             )
         ).scalar_one_or_none()
@@ -701,7 +762,11 @@ class SalesService:
         quote = (
             await self._s.execute(
                 select(CustomerQuote)
-                .where(CustomerQuote.organization_id == self._org, CustomerQuote.id == quote_id)
+                .where(
+                    CustomerQuote.organization_id == self._org,
+                    CustomerQuote.id == quote_id,
+                    self._visible_quotes(),
+                )
                 .with_for_update()
             )
         ).scalar_one_or_none()

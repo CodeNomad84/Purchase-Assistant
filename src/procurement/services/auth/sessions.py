@@ -82,7 +82,7 @@ async def create_session(
         organization_id=organization_id,
         csrf_token=secrets.token_urlsafe(32),
         last_seen_at=now,
-        idle_expires_at=now + timedelta(minutes=settings.session_idle_minutes),
+        idle_expires_at=now + timedelta(hours=settings.session_ttl_hours),
         absolute_expires_at=now + timedelta(hours=settings.session_absolute_hours),
     )
     session.add(row)
@@ -106,7 +106,7 @@ async def load_session(
     if row.idle_expires_at <= now or row.absolute_expires_at <= now:
         return None
     if now - row.last_seen_at >= TOUCH_INTERVAL:
-        idle = min(now + timedelta(minutes=settings.session_idle_minutes), row.absolute_expires_at)
+        idle = min(now + timedelta(hours=settings.session_ttl_hours), row.absolute_expires_at)
         await session.execute(
             update(AuthSession)
             .where(AuthSession.id == row.id)

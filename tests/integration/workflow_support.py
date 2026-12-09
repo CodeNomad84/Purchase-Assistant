@@ -37,7 +37,7 @@ from procurement.services.administration.platform import PlatformAdministration
 BUYER = {"X-Dev-User": "omar.haddad@demo.example"}  # comparison.manage + approval.submit
 MANAGER = {"X-Dev-User": "maria.keller@demo.example"}  # category manager: also approval.review
 VIEWER = {"X-Dev-User": "lena.novak@demo.example"}  # comparison.read only
-ADMIN = {"X-Dev-User": "admin@demo.example"}  # administration only
+ADMIN = {"X-Dev-User": "admin@demo.example"}  # administration + every operational permission
 OTHER_ADMIN = {"X-Dev-User": "boss@other.example"}
 CMP = "/api/v1/comparisons"
 APR = "/api/v1/approvals"

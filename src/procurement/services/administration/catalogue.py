@@ -40,7 +40,15 @@ PERMISSIONS: dict[str, str] = {
     "customer_quote.read": "View sales requests and customer quotations",
     "customer_quote.manage": "Create, edit and prepare customer quotations",
     "customer_quote.send": "Send a customer quotation (human approval)",
+    "confidential.read_all": (
+        "View confidential (private) sales requests and searches created by other members"
+    ),
 }
+
+# Visibility permission, not an operational one: it widens what a member may SEE, it does not let
+# them do anything new. Held by the executive role only, because a private record is visible to its
+# creator and to the executive level - nobody else.
+CONFIDENTIAL_READ_ALL = "confidential.read_all"
 
 # Permissions that let a holder change who can do what. A role carrying any of them can only be
 # granted by someone who holds them too (no privilege laundering through a lesser admin role).
@@ -49,6 +57,28 @@ ADMIN_PERMISSIONS = frozenset(
 )
 
 _READ = ["catalog.read", "inquiry.read", "comparison.read", "quote.read"]
+
+# Every operational permission: what a member needs to actually do the work (search, uploads and
+# imports, requests, quotations, comparisons, submitting a recommendation and the sales pipeline).
+# Approval decisions ("approval.review", "inquiry.approve") and sending a customer quotation
+# ("customer_quote.send") are deliberately absent: those are policy-driven human decisions, not
+# something a person holds merely by being an organization administrator.
+OPERATIONAL_PERMISSIONS: tuple[str, ...] = (
+    "catalog.read",
+    "catalog.import",
+    "search.run",
+    "inquiry.read",
+    "inquiry.manage",
+    "quote.read",
+    "quote.manage",
+    "comparison.read",
+    "comparison.manage",
+    "approval.submit",
+    "customer.read",
+    "customer.manage",
+    "customer_quote.read",
+    "customer_quote.manage",
+)
 
 
 @dataclass(frozen=True)
@@ -63,28 +93,32 @@ ROLE_TEMPLATES: tuple[RoleTemplate, ...] = (
     RoleTemplate(
         ORG_ADMIN_KEY,
         "Organization Admin",
-        "Manages members, roles and organization settings. No commercial approval authority.",
+        "Manages members, roles and organization settings and carries every operational "
+        "permission (search, uploads, requests, quotations, comparisons and sales). Approval "
+        "decisions and sending customer quotations are not part of this role.",
         (
             "organization.members.read",
             "organization.members.manage",
             "organization.roles.assign",
             "organization.configure",
-            "catalog.read",
             "approval.read_all",
+            *OPERATIONAL_PERMISSIONS,
         ),
     ),
     RoleTemplate(
         "executive_approver",
         "CEO / Executive Approver",
-        "Final approval authority over recommendations routed to executives.",
+        "Runs the business day to day (search, uploads, requests, quotations, comparisons and the "
+        "sales pipeline) AND holds final approval authority over recommendations routed to "
+        "executives. Also sees confidential (private) sales requests and searches.",
         (
-            *_READ,
+            *OPERATIONAL_PERMISSIONS,
             "approval.review",
             "approval.read_all",
             "inquiry.approve",
-            "customer.read",
-            "customer_quote.read",
             "customer_quote.send",
+            CONFIDENTIAL_READ_ALL,
+            "organization.members.read",
         ),
     ),
     RoleTemplate(
@@ -203,7 +237,9 @@ async def sync_role_templates(session: AsyncSession, organization_id: uuid.UUID)
     """Idempotently materialize the predefined roles for one organization.
 
     Existing template roles are only ever extended with permissions the template requires; the sync
-    never removes a permission. It is an explicit platform/operator action, never run on a read.
+    never removes a permission. The template's descriptive text is refreshed, because role
+    descriptions are catalogue text (there is no API for a tenant to edit them). It is an explicit
+    platform/operator action, never run on a read.
     """
     perm_ids = await ensure_permissions(session)
     existing = {
@@ -236,6 +272,8 @@ async def sync_role_templates(session: AsyncSession, organization_id: uuid.UUID)
             session.add(role)
             await session.flush()
         roles.append(role)
+        if role.description != template.description:  # catalogue text, not tenant data
+            role.description = template.description
         await session.execute(
             pg_insert(RolePermission)
             .values(

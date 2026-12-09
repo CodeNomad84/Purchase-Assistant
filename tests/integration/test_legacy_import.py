@@ -100,7 +100,7 @@ async def test_import_creates_business_records_ledger_and_review_candidates(
     assert (
         doc.status is DocumentStatus.PARSED
         and doc.parser_name == "legacy-csv"
-        and doc.parser_version == "1.0.0"
+        and doc.parser_version == "1.1.0"  # header-row detection bumped the reader
     )
     assert len(doc.sha256) == 64 and doc.origin_ref == "lines.csv"
     assert sorted(r.status.value for r in ledger) == ["imported"] * 3 + ["quarantined"] * 3

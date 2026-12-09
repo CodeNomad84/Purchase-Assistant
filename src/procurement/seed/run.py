@@ -391,6 +391,10 @@ async def seed(session: AsyncSession) -> bool:
                 normalized_name=normalize_name(s.name),
                 status=SupplierStatus(s.status),
                 country_code=s.country,
+                is_trusted=s.trusted,
+                credit_rating=s.credit_rating,
+                payment_terms=s.payment_terms,
+                incoterms=s.incoterms,
                 is_demo=True,
             )
         )

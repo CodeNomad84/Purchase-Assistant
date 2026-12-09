@@ -7,6 +7,7 @@ logged.
 """
 
 import logging
+import uuid
 from typing import Annotated, Any
 from urllib.parse import quote
 
@@ -23,6 +24,12 @@ from procurement.schemas.auth import (
     AuthSessionOut,
     LogoutOut,
     OrganizationChoice,
+    PasskeyAuthenticationIn,
+    PasskeyAuthenticationOptionsIn,
+    PasskeyLoginOut,
+    PasskeyOptionsOut,
+    PasskeyOut,
+    PasskeyRegistrationIn,
     RedeemResetToken,
     ResetRedeemedOut,
     ResetTokenInfoOut,
@@ -30,6 +37,7 @@ from procurement.schemas.auth import (
     SessionUser,
 )
 from procurement.services.administration.credentials import PasswordManager
+from procurement.services.auth import passkeys
 from procurement.services.auth.oidc import AuthFailure, OidcClient, new_secret
 from procurement.services.auth.sessions import (
     consume_login_attempt,
@@ -201,6 +209,7 @@ async def current_session(request: Request, session: SessionDep) -> AuthSessionO
     base: dict[str, Any] = {
         "login_available": request.app.state.oidc is not None,
         "dev_auth_enabled": settings.dev_auth_enabled,
+        "passkey_login_available": settings.passkeys_configured,
     }
     try:
         identity = await get_session_identity(request, session, enforce_csrf=False)
@@ -305,6 +314,144 @@ async def redeem_password_reset(
     email = await manager.redeem(body.token, body.password)
     await session.commit()
     return ResetRedeemedOut(email=email)
+
+
+@router.post("/passkeys/register/options", response_model=PasskeyOptionsOut)
+async def passkey_register_options(
+    request: Request, session: SessionDep
+) -> PasskeyOptionsOut:
+    """Start passkey registration for the signed-in user (CSRF-protected)."""
+    identity = await get_session_identity(request, session)
+    if identity is None:
+        raise AppError(ErrorCode.UNAUTHENTICATED, "Authentication required")
+    user, _ = identity
+    challenge_id, options = await passkeys.start_registration(
+        session, request.app.state.settings, user
+    )
+    await session.commit()
+    return PasskeyOptionsOut(challenge_id=challenge_id, options=options)
+
+
+@router.post("/passkeys/register", response_model=PasskeyOut)
+async def passkey_register(
+    body: PasskeyRegistrationIn, request: Request, session: SessionDep
+) -> PasskeyOut:
+    identity = await get_session_identity(request, session)
+    if identity is None:
+        raise AppError(ErrorCode.UNAUTHENTICATED, "Authentication required")
+    user, auth = identity
+    row = await passkeys.finish_registration(
+        session,
+        request.app.state.settings,
+        user,
+        challenge_id=body.challenge_id,
+        credential=body.credential,
+        label=body.label,
+    )
+    if auth.organization_id is not None:
+        session.add(
+            AuditLog(
+                organization_id=auth.organization_id,
+                actor_user_id=user.id,
+                action="auth.passkey.registered",
+                entity_type="webauthn_credential",
+                entity_id=row.id,
+                details={"label": row.label},
+            )
+        )
+    await session.commit()
+    return PasskeyOut(**passkeys.serialize(row))
+
+
+@router.get("/passkeys", response_model=list[PasskeyOut])
+async def passkey_list(request: Request, session: SessionDep) -> list[PasskeyOut]:
+    identity = await get_session_identity(request, session)
+    if identity is None:
+        raise AppError(ErrorCode.UNAUTHENTICATED, "Authentication required")
+    user, _ = identity
+    rows = await passkeys.list_credentials(session, user.id)
+    return [PasskeyOut(**passkeys.serialize(row)) for row in rows]
+
+
+@router.delete("/passkeys/{credential_id}", status_code=204)
+async def passkey_delete(
+    credential_id: uuid.UUID, request: Request, session: SessionDep
+) -> Response:
+    """Remove one of the caller's own passkeys. Other users' ids are indistinguishable from
+    missing ones."""
+    identity = await get_session_identity(request, session)
+    if identity is None:
+        raise AppError(ErrorCode.UNAUTHENTICATED, "Authentication required")
+    user, auth = identity
+    removed = await passkeys.delete_credential(session, user.id, credential_id)
+    if not removed:
+        raise AppError(ErrorCode.NOT_FOUND, "Passkey not found")
+    if auth.organization_id is not None:
+        session.add(
+            AuditLog(
+                organization_id=auth.organization_id,
+                actor_user_id=user.id,
+                action="auth.passkey.removed",
+                entity_type="webauthn_credential",
+                entity_id=credential_id,
+                details={},
+            )
+        )
+    await session.commit()
+    return Response(status_code=204)
+
+
+@router.post("/passkeys/authenticate/options", response_model=PasskeyOptionsOut)
+async def passkey_authentication_options(
+    body: PasskeyAuthenticationOptionsIn, request: Request, session: SessionDep
+) -> PasskeyOptionsOut:
+    """Public: options for signing in with a passkey. Unknown e-mails get the same response
+    shape as known ones, so this cannot be used to enumerate accounts."""
+    challenge_id, options = await passkeys.start_authentication(
+        session,
+        request.app.state.settings,
+        email=body.email,
+        return_to=body.return_to,
+    )
+    await session.commit()
+    return PasskeyOptionsOut(challenge_id=challenge_id, options=options)
+
+
+@router.post("/passkeys/authenticate", response_model=PasskeyLoginOut)
+async def passkey_authenticate(
+    body: PasskeyAuthenticationIn,
+    request: Request,
+    response: Response,
+    session: SessionDep,
+) -> PasskeyLoginOut:
+    settings: Settings = request.app.state.settings
+    user, return_to = await passkeys.finish_authentication(
+        session,
+        settings,
+        challenge_id=body.challenge_id,
+        credential=body.credential,
+    )
+    members = await load_memberships(session, user.id)
+    if not members and not await _is_platform_admin(session, user.id):
+        await session.rollback()
+        logger.warning("passkey login rejected", extra={"reason": "no_membership"})
+        raise AppError(ErrorCode.PASSKEY_FAILED, "Passkey verification failed")
+    org_id = next(iter(members)) if len(members) == 1 else None
+    token, row = await create_session(session, settings, user.id, org_id)
+    if org_id is not None:
+        session.add(
+            AuditLog(
+                organization_id=org_id,
+                actor_user_id=user.id,
+                action="auth.login",
+                entity_type="auth_session",
+                entity_id=row.id,
+                details={"method": "passkey"},
+            )
+        )
+    await session.commit()
+    _set_cookie(response, settings, token)
+    return PasskeyLoginOut(return_to=return_to)
 
 
 @router.post("/logout", response_model=LogoutOut)

@@ -14,6 +14,7 @@ import {
   type DevUser,
   type Me,
 } from "@/lib/api";
+import { assertPasskey, type AuthenticationOptions, type PasskeyOptions } from "@/lib/webauthn";
 
 const STORAGE_KEY = "dev-user-email";
 
@@ -35,11 +36,15 @@ interface UserState {
   organization: AuthOrganization | null;
   organizations: AuthOrganization[];
   loginAvailable: boolean;
+  /** True when the server has a WebAuthn relying party configured (HTTPS outside development). */
+  passkeyLoginAvailable: boolean;
   /** Local development identity switcher (only when the server reports dev auth). */
   devAuth: boolean;
   users: DevUser[];
   select: (email: string) => void;
   login: (returnTo?: string) => void;
+  /** Completes a passkey assertion and returns the server-approved destination. */
+  passkeyLogin: (email?: string, returnTo?: string) => Promise<string>;
   logout: () => Promise<void>;
   selectOrganization: (id: string) => Promise<void>;
   authError: string | null;
@@ -60,10 +65,12 @@ const UserContext = createContext<UserState>({
   organization: null,
   organizations: [],
   loginAvailable: false,
+  passkeyLoginAvailable: false,
   devAuth: false,
   users: [],
   select: () => {},
   login: () => {},
+  passkeyLogin: async () => "/",
   logout: async () => {},
   selectOrganization: async () => {},
   authError: null,
@@ -163,6 +170,19 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
     window.location.assign(loginUrl(returnTo));
   }, []);
 
+  const passkeyLogin = useCallback(async (email?: string, returnTo?: string) => {
+    const start = await apiPostNoUser<PasskeyOptions>("/api/v1/auth/passkeys/authenticate/options", {
+      email: email?.trim() || null,
+      return_to: returnTo ?? null,
+    });
+    const credential = await assertPasskey(start.options as unknown as AuthenticationOptions);
+    const out = await apiPostNoUser<{ return_to: string }>("/api/v1/auth/passkeys/authenticate", {
+      challenge_id: start.challenge_id,
+      credential,
+    });
+    return out.return_to;
+  }, []);
+
   const logout = useCallback(async () => {
     let endSession: string | null = null;
     try {
@@ -249,10 +269,12 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
       organization: session?.organization ?? null,
       organizations: session?.organizations ?? [],
       loginAvailable: !!session?.login_available,
+      passkeyLoginAvailable: !!session?.passkey_login_available,
       devAuth,
       users: devUsers,
       select,
       login,
+      passkeyLogin,
       logout,
       selectOrganization,
       authError,
@@ -261,7 +283,7 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
       permissionsFailed,
       isPlatformAdmin: !!session?.is_platform_admin,
     };
-  }, [session, devUsers, devEmail, loaded, authError, permissions, permissionsReady, permissionsFailed, select, login, logout, selectOrganization]);
+  }, [session, devUsers, devEmail, loaded, authError, permissions, permissionsReady, permissionsFailed, select, login, passkeyLogin, logout, selectOrganization]);
 
   return <UserContext.Provider value={value}>{children}</UserContext.Provider>;
 }

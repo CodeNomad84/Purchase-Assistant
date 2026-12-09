@@ -96,14 +96,28 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    restart: "no"
+    command:
+      - alembic
+      - upgrade
+      - head
     depends_on:
       postgres:
         condition: service_healthy
+        required: true
     environment:
       APP_ENV: production
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
-    command: ["alembic", "upgrade", "head"]
+      DEV_AUTH_ENABLED: "false"
+      OIDC_ISSUER: https://${PRODUCTION_DOMAIN}/dex
+      OIDC_CLIENT_ID: procurement-web
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:?set OIDC_CLIENT_SECRET in .env.production}
+      OIDC_PROVIDER_ID: dex
+      PUBLIC_API_URL: https://${PRODUCTION_DOMAIN}
+      WEB_BASE_URL: https://${PRODUCTION_DOMAIN}
+      CLAMD_ADDRESS: clamav:3310
+      DEX_PASSWORD_DB_URL: postgresql+asyncpg://${DEX_DB_USER}:${DEX_DB_PASSWORD}@dex-db:5432/${DEX_DB_NAME}
+    image: procurement-api:production
+    restart: "no"
     logging: *default-logging
 
   api:
@@ -133,8 +147,13 @@ services:
       PUBLIC_API_URL: https://${PRODUCTION_DOMAIN}
       WEB_BASE_URL: https://${PRODUCTION_DOMAIN}
       CORS_ORIGINS: '["https://${PRODUCTION_DOMAIN}"]'
-      SESSION_IDLE_MINUTES: ${SESSION_IDLE_MINUTES:-30}
-      SESSION_ABSOLUTE_HOURS: ${SESSION_ABSOLUTE_HOURS:-8}
+      # Sessions slide forward on each use for up to SESSION_TTL_HOURS (24h default), with the
+      # absolute ceiling only bounding an abandoned browser.
+      SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-24}
+      SESSION_ABSOLUTE_HOURS: ${SESSION_ABSOLUTE_HOURS:-168}
+      # WebAuthn relying party (bare host, e.g. example.com). Empty = WEB_BASE_URL host.
+      WEBAUTHN_RP_ID: ${WEBAUTHN_RP_ID:-}
+      WEBAUTHN_RP_NAME: ${WEBAUTHN_RP_NAME:-TradeFlow}
       # Password resets are written into Dex's local password table. Without this URL the API
       # reports CAPABILITY_DISABLED instead of claiming a credential was changed.
       DEX_PASSWORD_DB_URL: postgresql+asyncpg://${DEX_DB_USER}:${DEX_DB_PASSWORD}@dex-db:5432/${DEX_DB_NAME}
@@ -146,9 +165,23 @@ services:
       STORAGE_DIR: /app/var/uploads
       MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-20971520}
       CLAMD_ADDRESS: clamav:3310
+      # Kill switch forwarded from .env.production; false lets uploads through while clamd is down.
+      MALWARE_SCAN_ENABLED: ${MALWARE_SCAN_ENABLED:-true}
       SEARCH_PROVIDER: ${SEARCH_PROVIDER:-auto}
       TAVILY_API_KEY: ${TAVILY_API_KEY:-}
       SERPER_API_KEY: ${SERPER_API_KEY:-}
+      # AI document extractor (optional). An empty AI_API_KEY keeps the deterministic parsers and
+      # makes the preview report method="rules"; AI_VISION_MODEL is needed before images are read.
+      AI_ENABLED: ${AI_ENABLED:-true}
+      AI_API_BASE: ${AI_API_BASE:-https://api.openai.com/v1}
+      AI_API_KEY: ${AI_API_KEY:-}
+      AI_MODEL: ${AI_MODEL:-gpt-4o-mini}
+      AI_VISION_MODEL: ${AI_VISION_MODEL:-}
+      AI_TIMEOUT_SECONDS: ${AI_TIMEOUT_SECONDS:-25}
+      AI_MAX_SAMPLE_CHARS: ${AI_MAX_SAMPLE_CHARS:-12000}
+      # Fernet key used to encrypt per-organization BYOK keys at rest. Empty disables BYOK
+      # writes (CAPABILITY_DISABLED) rather than storing a key in plaintext.
+      AI_KEY_ENCRYPTION_KEY: ${AI_KEY_ENCRYPTION_KEY:-}
       FORWARDED_ALLOW_IPS: "*"
     command:
       - uvicorn
@@ -190,6 +223,8 @@ services:
 
   caddy:
     image: caddy:2-alpine
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     restart: unless-stopped
     environment:
       PRODUCTION_DOMAIN: ${PRODUCTION_DOMAIN:?set PRODUCTION_DOMAIN in .env.production}

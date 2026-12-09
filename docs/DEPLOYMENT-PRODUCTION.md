@@ -55,6 +55,45 @@ The API additionally refuses to start in `APP_ENV=production` unless OIDC is con
 `DEV_AUTH_ENABLED=false`, and `CLAMD_ADDRESS` is set. Those are already wired by
 `docker-compose.prod.yml`.
 
+`MALWARE_SCAN_ENABLED` (default `true`) is the malware-scan kill switch. Leaving it at `true` means
+uploads **fail closed** whenever clamd cannot be reached. `false` accepts uploads without a malware
+verdict and logs every skipped scan as `malware_scan_skipped`; the file policy (extension, size,
+signature/content match, archive checks) is never waived. Use it only as a break-glass measure
+while the scanner is unavailable — see §9.
+
+The optional AI document extractor is configured by `AI_ENABLED`, `AI_API_BASE`, `AI_API_KEY`,
+`AI_MODEL`, `AI_VISION_MODEL`, `AI_TIMEOUT_SECONDS` and `AI_MAX_SAMPLE_CHARS` (any OpenAI-compatible
+`/chat/completions` endpoint; `AI_API_BASE` excludes the trailing path). Without `AI_API_KEY` only
+the deterministic parsers run and the upload preview reports `method="rules"` — it never claims an
+AI reading that did not happen. For a file with a text layer, line items always come from the
+deterministic parser and the model only classifies the document and fills metadata gaps. A file with
+no text layer (a scanned PDF or a photo) has nothing to parse, so with `AI_VISION_MODEL` set its first
+five pages are rendered and transcribed by that model; without it the upload reports
+`IMAGE_REQUIRES_VISION`/`OCR_REQUIRED` and the rows can still be typed in on the review screen. Either
+way the reviewer sees an editable grid, the server recomputes every line total with `Decimal`, and
+`POST /api/v1/imports/detect/commit` imports exactly the rows that were approved.
+`AI_API_KEY` is a secret: keep it in `.env.production` (mode `600`) or the secret manager. After
+changing any of these, recreate the API:
+`docker compose -f docker-compose.prod.yml --env-file .env.production up -d --no-deps api`.
+
+Per-organization "bring your own key" (BYOK) is separate from `AI_API_KEY`: members with
+`organization.configure` may store an OpenAI-compatible key for their own organization in
+**Settings → AI usage**. Set `AI_KEY_ENCRYPTION_KEY` (a Fernet key; see `.env.production.example`)
+so those keys are encrypted at rest. If it is empty the API refuses BYOK writes with
+`CAPABILITY_DISABLED` instead of storing plaintext; the platform `AI_API_KEY` keeps working. Never
+rotate this key casually — existing BYOK keys become unreadable and must be re-entered.
+
+External supplier search is configured by `SEARCH_PROVIDER` (`auto|tavily|serper`) and
+`TAVILY_API_KEY` / `SERPER_API_KEY`. `auto` prefers Tavily and falls back to Serper. In production
+with neither key, discovery returns a setup notice and audits `search.unconfigured`; it never
+substitutes demo data, and selecting `demo` outside local/test is refused.
+
+Sessions use a sliding idle window: `SESSION_TTL_HOURS` (default `24`) of inactivity, capped by
+`SESSION_ABSOLUTE_HOURS` (default `168`, at most `720`). `SESSION_TTL_HOURS` must not exceed
+`SESSION_ABSOLUTE_HOURS`. Passkeys are enabled automatically when `WEB_BASE_URL` is HTTPS. Set
+`WEBAUTHN_RP_ID` only when the relying-party ID must be a parent domain (for example
+`example.com` while the app is served from `app.example.com`), and optionally `WEBAUTHN_RP_NAME`.
+
 ## 3. Start
 
 ```bash
@@ -201,5 +240,6 @@ Monitor: container health, disk space for `pgdata`, `backups`, `clamav_db`, TLS 
 | Password operations return `CAPABILITY_DISABLED` | `DEX_PASSWORD_DB_URL` is unset or points at the wrong database. |
 | Backups return `CAPABILITY_DISABLED` | `pg_dump` missing in the API image; rebuild it (`./scripts/production-up.sh`). |
 | Uploads rejected | clamd is still downloading signatures, or `CLAMD_ADDRESS` is unreachable (fail closed). |
+| Uploads must keep working while clamd is down | Break-glass switch: set `MALWARE_SCAN_ENABLED=false` in `.env.production` and `docker compose --project-name procurement-production --env-file .env.production -f docker-compose.prod.yml up -d api`. Uploads are then accepted without a verdict, each one logging `malware_scan_skipped` (JSON event with `scanner` and `size_bytes`); extension, size, content and archive checks still apply. Set it back to `true` and recreate `api` as soon as clamd answers again. |
 | TLS certificate not issued | DNS not pointing at the host, or ports 80/443 blocked. Check `docker compose ... logs caddy`. |
 

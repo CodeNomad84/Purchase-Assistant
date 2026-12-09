@@ -17,6 +17,18 @@ class ParseResult:
     records: list[RawRecord] = field(default_factory=list)
     errors: list[Issue] = field(default_factory=list)
     blank_rows_skipped: int = 0
+    # Rows above the detected header row (titles, addresses, "Quotation No:" lines). They are not
+    # data, but they are kept in ``text_sample`` because they carry the document's context.
+    preamble_rows_skipped: int = 0
+    # 1-based physical row number of the detected header, per table. Provenance for the reader:
+    # the data rows that follow are the only rows interpreted as records.
+    header_rows: dict[str, int] = field(default_factory=dict)
+    # Bounded, layout-preserving excerpt of the whole document (not only the recognised table).
+    # It is what a configured AI extractor reads when the deterministic table is incomplete.
+    text_sample: str = ""
+
+
+TEXT_SAMPLE_CHARS = 6000
 
 
 class FileParser(Protocol):

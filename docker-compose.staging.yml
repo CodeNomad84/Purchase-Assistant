@@ -81,10 +81,24 @@ services:
       PUBLIC_API_URL: https://${STAGING_DOMAIN}
       WEB_BASE_URL: https://${STAGING_DOMAIN}
       CORS_ORIGINS: '["https://${STAGING_DOMAIN}"]'
+      SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-24}
+      SESSION_ABSOLUTE_HOURS: ${SESSION_ABSOLUTE_HOURS:-168}
+      WEBAUTHN_RP_ID: ${WEBAUTHN_RP_ID:-}
+      WEBAUTHN_RP_NAME: ${WEBAUTHN_RP_NAME:-TradeFlow}
       STORAGE_DIR: /app/var/uploads
       MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-20971520}
       CLAMD_ADDRESS: clamav:3310
+      MALWARE_SCAN_ENABLED: ${MALWARE_SCAN_ENABLED:-true}
       SEARCH_PROVIDER: ${SEARCH_PROVIDER:-auto}
+      # AI document extractor (optional); same variables as docker-compose.prod.yml.
+      AI_ENABLED: ${AI_ENABLED:-true}
+      AI_API_BASE: ${AI_API_BASE:-https://api.openai.com/v1}
+      AI_API_KEY: ${AI_API_KEY:-}
+      AI_MODEL: ${AI_MODEL:-gpt-4o-mini}
+      AI_VISION_MODEL: ${AI_VISION_MODEL:-}
+      AI_TIMEOUT_SECONDS: ${AI_TIMEOUT_SECONDS:-25}
+      AI_MAX_SAMPLE_CHARS: ${AI_MAX_SAMPLE_CHARS:-12000}
+      AI_KEY_ENCRYPTION_KEY: ${AI_KEY_ENCRYPTION_KEY:-}
       FORWARDED_ALLOW_IPS: "*"
     command:
       - uvicorn

@@ -25,6 +25,7 @@ from procurement.schemas.organization_settings import (
     Capability,
     OperatingProfile,
     default_settings_document,
+    dual_profile_preset,
     preset_for,
 )
 from procurement.seed.run import seed
@@ -107,8 +108,9 @@ async def test_every_member_may_read_but_unauthenticated_may_not(client: httpx.A
 
 async def test_presets_endpoint_matches_the_documented_profiles(client: httpx.AsyncClient) -> None:
     presets = (await client.get(URL + "/presets", headers=VIEWER)).json()["presets"]
-    assert set(presets) == {"international", "iran", "custom"}
+    assert set(presets) == {"international", "iran", "iran_retail", "custom"}
     assert presets["iran"] == preset_for(OperatingProfile.IRAN).model_dump(mode="json")
+    assert presets["iran_retail"]["price_denomination"] == "toman"
     assert presets["international"]["default_currency"] == "USD"
 
 
@@ -133,6 +135,36 @@ async def test_iran_profile_and_custom_settings_can_be_saved(
     assert (await client.get(URL, headers=MANAGER)).json()["settings"] == custom
     # Other organizations are untouched.
     assert (await client.get(URL, headers=OTHER)).json()["settings"] == default_settings_document()
+
+
+async def test_two_business_profiles_can_run_together_and_bad_pairings_are_refused(
+    client: httpx.AsyncClient,
+) -> None:
+    dual = dual_profile_preset().model_dump(mode="json")
+    r = await client.put(URL, json={"expected_version": 1, "settings": dual}, headers=MANAGER)
+    assert r.status_code == 200, r.text
+    out = r.json()["settings"]
+    assert (out["operating_profile"], out["second_profile"]) == ("custom", "iran_retail")
+    assert out["price_denomination"] == "toman"
+    # The stored document round-trips unchanged: Toman is display only, no amount is converted.
+    assert (await client.get(URL, headers=MANAGER)).json()["settings"] == dual
+
+    duplicated = {**dual, "operating_profile": "iran_retail"}
+    r = await client.put(URL, json={"expected_version": 2, "settings": duplicated}, headers=MANAGER)
+    assert r.status_code == 422, r.text
+
+    toman_abroad = {
+        **dual,
+        "operating_profile": "international",
+        "second_profile": None,
+        "price_denomination": "toman",
+    }
+    r = await client.put(
+        URL, json={"expected_version": 2, "settings": toman_abroad}, headers=MANAGER
+    )
+    assert r.status_code == 422, r.text
+    # Nothing was written by either rejected attempt.
+    assert (await client.get(URL, headers=MANAGER)).json()["version"] == 2
 
 
 async def test_changing_profile_does_not_rewrite_quote_currencies(

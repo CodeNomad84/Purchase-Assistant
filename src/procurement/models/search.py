@@ -50,6 +50,9 @@ class SearchCache(Base):
     parameters: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default="{}")
     provider: Mapped[str] = mapped_column(String(50))
     is_demo: Mapped[bool] = mapped_column(default=False, server_default="false")
+    # Confidential: visible to the member who ran it and to the executive level
+    # (``confidential.read_all``) only. Enforced wherever cache rows are read back.
+    is_private: Mapped[bool] = mapped_column(default=False, server_default="false")
     status: Mapped[SearchStatus] = mapped_column(enum_type(SearchStatus, "search_status"))
     retrieved_at: Mapped[datetime]
     refresh_after: Mapped[datetime]
@@ -92,6 +95,7 @@ class SearchCacheResult(Base):
             ["search_caches.organization_id", "search_caches.id"],
             ondelete="CASCADE",
         ),
+        UniqueConstraint("organization_id", "id"),
         CheckConstraint(f"currency IS NULL OR currency {CURRENCY_FORMAT}", name="currency_format"),
         CheckConstraint(
             "reported_price IS NULL OR currency IS NOT NULL", name="price_requires_currency"

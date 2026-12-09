@@ -1,6 +1,7 @@
 """Pure comparison logic: scoring, currency separation, incompleteness, flags."""
 
 import uuid
+from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal as D
 from typing import Any
@@ -14,6 +15,7 @@ from procurement.services.comparison.engine import (
     InquiryLineInput,
     QuoteInput,
     evaluate,
+    incoterms,
     line_prices,
 )
 
@@ -205,3 +207,55 @@ def test_line_prices_only_when_the_payload_validates_against_the_inquiry() -> No
         {},
     ):
         assert line_prices(bad, LINES) is None, bad
+
+
+# ------------------------------------------------- supplier facts and delivery rules
+def test_incoterms_are_canonicalised_and_never_guessed() -> None:
+    for raw in ("FOB", "fob", "FOB Shanghai", "F.O.B.", "f.o.b. Shanghai"):
+        assert incoterms({"incoterms": raw}) == "FOB", raw
+    for raw in ("exw", "CIF Hamburg", "dpu", "DPU yard 4"):
+        assert incoterms({"incoterms": raw}) in ("EXW", "CIF", "DPU"), raw
+    for bad in (
+        {},
+        {"incoterms": None},
+        {"incoterms": ""},
+        {"incoterms": 3},
+        {"incoterms": "x" * 200},
+    ):
+        assert incoterms(bad) is None, bad
+    # A rule outside the supported set stays blank: an unsupported guess is worse than "not stated".
+    assert incoterms({"incoterms": "DDP"}) is None
+
+
+def test_incoterms_are_shown_verbatim_or_flagged_missing() -> None:
+    r = ev(
+        [
+            q("A", "1", payload={"incoterms": "FOB Shanghai"}),
+            q("B", "2"),
+            q("C", "3", payload={"incoterms": "DDP"}),
+        ]
+    )
+    assert by_name(r, "A").source.incoterms == "FOB"
+    assert Flag.INCOTERMS_NOT_PROVIDED not in by_name(r, "A").flags
+    for name in ("B", "C"):
+        assert by_name(r, name).source.incoterms is None
+        assert Flag.INCOTERMS_NOT_PROVIDED in by_name(r, name).flags
+
+
+def test_supplier_standing_is_shown_but_never_scored() -> None:
+    trusted = replace(
+        q("Vetted", "1000"),
+        supplier_is_trusted=True,
+        supplier_credit_rating="A+",
+        supplier_payment_terms="Net 30",
+        supplier_incoterms="CIF",
+    )
+    stranger = q("Unknown", "800")
+    r = ev([trusted, stranger])
+    terms = by_name(r, "Vetted").supplier_terms
+    assert (terms.is_trusted, terms.credit_rating) == (True, "A+")
+    assert (terms.payment_terms, terms.incoterms) == ("Net 30", "CIF")
+    # A trusted supplier is not given a better price score: the cheaper quote still ranks first.
+    assert by_name(r, "Unknown").rank == 1 and by_name(r, "Vetted").rank == 2
+    assert by_name(r, "Unknown").supplier_terms.is_trusted is False
+    assert by_name(r, "Unknown").supplier_terms.credit_rating is None

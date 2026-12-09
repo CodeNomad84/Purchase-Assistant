@@ -1,5 +1,8 @@
 import asyncio
+import base64
+import hashlib
 import io
+import json
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -19,6 +22,7 @@ from procurement.core.text import normalize_name
 from procurement.models import (
     AuditLog,
     HistoricalQuote,
+    ImportJob,
     Organization,
     Permission,
     Product,
@@ -47,6 +51,12 @@ CATALOG_CSV = (
 
 
 EXTRA_SUPPLIERS = ("Northern Bolt Co", "تأمین‌کننده نمونه الف", "تأمین‌کننده نمونه ب")
+
+# A real 1x1 PNG: the upload policy checks the magic bytes, and a vision model would need a decodable
+# image, so the fixture is a genuine (if empty) picture rather than a stub header.
+PNG_1PX = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg=="
+)
 
 
 def settings_for(url: str, **kw: Any) -> Settings:
@@ -833,3 +843,244 @@ async def test_unlabelled_or_ambiguous_denomination_is_rejected(
     rows = (await upload(client, csv.encode())).json()["preview"]["rows"]
     assert [r["status"] for r in rows] == ["rejected", "rejected"]
     assert all(any(i["code"] == "AMBIGUOUS_CURRENCY" for i in r["issues"]) for r in rows)
+
+
+# --------------------------------------------------------------------- detection (no side effects)
+
+
+async def detect(
+    client: httpx.AsyncClient,
+    content: bytes,
+    name: str = "catalog.csv",
+    headers: dict[str, str] = MANAGER,
+) -> httpx.Response:
+    return await client.post(
+        "/api/v1/imports/detect", files={"file": (name, content)}, headers=headers
+    )
+
+
+async def test_detect_describes_a_file_without_creating_a_job_or_data(
+    client: httpx.AsyncClient, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    jobs, products = await count(sessionmaker, ImportJob), await count(sessionmaker, Product)
+    r = await detect(client, CATALOG_CSV.encode())
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["filename"] == "catalog.csv" and body["kind"] == "csv"
+    assert body["doc_type"] == "supplier_quotation"
+    assert body["method"] == "rules" and body["ai"] is None
+    assert body["counts"]["lines"] == 3
+    assert body["counts"]["with_price"] == 2
+    assert body["header_row"] == 1 and body["preamble_rows_skipped"] == 0
+    assert body["mapping"]["name"] == "Name" and body["mapping"]["unit_price"] == "Unit Price"
+    assert len(body["sha256"]) == 64 and body["text_excerpt"]
+    # A reading is not an import: nothing was queued, no catalog row written, but it is audited.
+    assert await count(sessionmaker, ImportJob) == jobs
+    assert await count(sessionmaker, Product) == products
+    async with sessionmaker() as s:
+        actions = (
+            (await s.execute(select(AuditLog.action).order_by(AuditLog.created_at.desc()).limit(1)))
+            .scalars()
+            .all()
+        )
+    assert list(actions) == ["import.detected"]
+
+
+async def test_detect_enforces_the_same_file_policy_as_an_upload(make_client: Any) -> None:
+    client = make_client(max_upload_bytes=2_000)
+    extension = await detect(client, CATALOG_CSV.encode(), name="evil.exe")
+    assert extension.status_code == 415
+    assert extension.json()["error"]["code"] == "UNSUPPORTED_FILE_TYPE"
+    oversized = await detect(client, CATALOG_CSV.encode() * 60, name="big.csv")
+    assert oversized.status_code == 413
+    assert oversized.json()["error"]["code"] == "FILE_TOO_LARGE"
+    mismatch = await detect(client, CATALOG_CSV.encode(), name="fake.pdf")
+    assert mismatch.status_code == 422
+    assert mismatch.json()["error"]["code"] == "FILE_CONTENT_MISMATCH"
+
+
+async def test_detect_requires_the_import_permission(client: httpx.AsyncClient) -> None:
+    assert (await detect(client, CATALOG_CSV.encode(), headers=VIEWER)).status_code == 403
+
+
+async def test_detect_of_an_image_without_a_vision_model_says_so(
+    client: httpx.AsyncClient,
+) -> None:
+    r = await detect(client, PNG_1PX, name="scan.png")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["kind"] == "image"
+    assert body["counts"]["lines"] == 0
+    assert [issue["code"] for issue in body["issues"]] == ["IMAGE_REQUIRES_VISION"]
+    assert body["method"] == "rules" and body["ai"]["outcome"] == "not_configured"
+
+
+# ------------------------------------------------------- committing the reviewed rows
+
+
+async def commit_reviewed(
+    client: httpx.AsyncClient,
+    content: bytes,
+    lines: list[dict[str, Any]],
+    *,
+    name: str = "scan.png",
+    sha: str | None = None,
+    ack: bool = False,
+    headers: dict[str, str] = MANAGER,
+) -> httpx.Response:
+    payload = {
+        "sha256": sha or hashlib.sha256(content).hexdigest(),
+        "lines": lines,
+        "acknowledge_skipped": ack,
+    }
+    return await client.post(
+        "/api/v1/imports/detect/commit",
+        files={"file": (name, content)},
+        data={"payload": json.dumps(payload)},
+        headers=headers,
+    )
+
+
+REVIEWED_LINE = {
+    "product_name": "Hex bolt M8x40",
+    "technical_spec": "zinc plated",
+    "maker_brand": "Brandt Fasteners",
+    "part_number": "FX-HB-M8-40",
+    "supplier_name": "Northern Bolt Co",
+    "quantity": "2",
+    "unit": "pcs",
+    "unit_price": "10.00",
+    "total_price": "30.00",  # deliberately wrong: the server recomputes it
+    "currency": "EUR",
+}
+
+
+async def test_reviewed_rows_are_imported_through_the_normal_pipeline(
+    client: httpx.AsyncClient, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    products_before = await count(sessionmaker, Product)
+    await detect(client, PNG_1PX, name="scan.png")  # the reading the reviewer approved
+    r = await commit_reviewed(client, PNG_1PX, [REVIEWED_LINE])
+    assert r.status_code == 201, r.text
+    job = r.json()
+    pv = job["preview"]
+
+    assert job["status"] == "confirmed"
+    assert job["filename"] == "scan.png"
+    assert job["summary"]["products_created"] == 1 and job["summary"]["quotes_created"] == 1
+    # The import is described as what it was, and it keeps the reviewed file as its source.
+    assert pv["processing"]["method"] == "reviewed rows"
+    assert pv["processing"]["llm_used"] is False
+    assert pv["file"]["sha256"] == hashlib.sha256(PNG_1PX).hexdigest()
+    assert pv["file"]["kind"] == "image"
+    assert await count(sessionmaker, Product) == products_before + 1
+
+    # The printed total disagreed with quantity x price; the row says so and the recomputed total
+    # is what the preview shows (nothing is imported from a wrong total).
+    [row] = pv["rows"]
+    assert [issue["code"] for issue in row["issues"]] == ["TOTAL_MISMATCH"]
+    assert row["values"]["unit_price"] == "10.00"
+
+    async with sessionmaker() as s:
+        quote = (
+            await s.execute(
+                select(HistoricalQuote).where(
+                    HistoricalQuote.quantity == 2, HistoricalQuote.unit_price == 10
+                )
+            )
+        ).scalar_one()
+        raw = quote.raw_fields
+    assert raw["import_job_id"] == job["id"]
+    assert raw["raw"]["total_price"] == "20.0000"  # recomputed, not the printed 30.00
+
+    # The rows are already in the catalog: a second commit has nothing to do and says so.
+    again = await commit_reviewed(client, PNG_1PX, [REVIEWED_LINE])
+    assert again.status_code == 409
+    assert "nothing new" in again.json()["error"]["message"].lower()
+
+
+async def test_reviewed_rows_must_belong_to_the_file_they_were_read_from(
+    client: httpx.AsyncClient,
+) -> None:
+    r = await commit_reviewed(client, PNG_1PX, [REVIEWED_LINE], sha="0" * 64)
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "FILE_CONTENT_MISMATCH"
+
+
+async def test_a_row_that_cannot_be_imported_needs_acknowledgement(
+    client: httpx.AsyncClient, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    products_before = await count(sessionmaker, Product)
+    lines = [REVIEWED_LINE, {**REVIEWED_LINE, "product_name": None, "part_number": "NO-NAME"}]
+    refused = await commit_reviewed(client, PNG_1PX, lines)
+    assert refused.status_code == 409
+    assert refused.json()["error"]["code"] == "IMPORT_INVALID_STATE"
+    assert "acknowledge" in refused.json()["error"]["message"]
+    assert await count(sessionmaker, Product) == products_before  # nothing was written
+
+    accepted = await commit_reviewed(client, PNG_1PX, lines, ack=True)
+    assert accepted.status_code == 201, accepted.text
+    assert accepted.json()["summary"]["rows_rejected"] == 1
+    assert await count(sessionmaker, Product) == products_before + 1
+
+
+async def test_reviewed_commit_requires_the_import_permission(client: httpx.AsyncClient) -> None:
+    r = await commit_reviewed(client, PNG_1PX, [REVIEWED_LINE], headers=VIEWER)
+    assert r.status_code == 403
+
+
+async def test_reviewed_commit_refuses_a_payload_that_does_not_match_the_schema(
+    client: httpx.AsyncClient,
+) -> None:
+    bad = await client.post(
+        "/api/v1/imports/detect/commit",
+        files={"file": ("scan.png", PNG_1PX)},
+        data={"payload": json.dumps({"sha256": hashlib.sha256(PNG_1PX).hexdigest(), "lines": []})},
+        headers=MANAGER,
+    )
+    assert bad.status_code == 422
+    assert bad.json()["error"]["code"] == "VALIDATION_FAILED"
+
+
+async def test_the_reader_that_produced_the_rows_is_taken_from_the_audit_trail(
+    client: httpx.AsyncClient, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    """A client cannot claim AI provenance: the reader is looked up server-side."""
+    sha = hashlib.sha256(PNG_1PX).hexdigest()
+    async with sessionmaker() as s, s.begin():
+        org_id = (await s.execute(select(Organization.id))).scalar_one()
+        s.add(
+            AuditLog(
+                organization_id=org_id,
+                actor_user_id=None,
+                action="import.detected",
+                entity_type="source_document",
+                entity_id=None,
+                details={
+                    "kind": "image",
+                    "sha256": sha,
+                    "method": "ai",
+                    "ai_model": "gpt-4o",
+                    "ai_outcome": "accepted",
+                    "prompt_version": "smart-detect/2",
+                    "schema_version": "smart-detect-schema/2",
+                },
+            )
+        )
+
+    r = await commit_reviewed(client, PNG_1PX, [REVIEWED_LINE])
+    assert r.status_code == 201, r.text
+    assert r.json()["preview"]["processing"]["llm_used"] is True
+
+    async with sessionmaker() as s:
+        details = (
+            await s.execute(
+                select(AuditLog.details)
+                .where(AuditLog.action == "import.confirmed")
+                .order_by(AuditLog.created_at.desc())
+                .limit(1)
+            )
+        ).scalar_one()
+    assert details["source"] == "reviewed_rows"
+    assert details["ai_model"] == "gpt-4o"
+    assert details["rows_reviewed"] == 1

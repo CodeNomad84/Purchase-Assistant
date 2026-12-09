@@ -20,6 +20,7 @@ from pydantic import (
 from procurement.core.clock import utcnow
 from procurement.models.enums import CustomerQuoteStatus, SalesRequestOrigin, SalesRequestStatus
 from procurement.schemas.common import CurrencyCode, InputModel, Money, Quantity
+from procurement.schemas.imports import IssueOut
 
 MAX_LINES = 200
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
@@ -76,6 +77,7 @@ class SalesRequestCreate(InputModel):
     description: LongText | None = None
     origin: SalesRequestOrigin = SalesRequestOrigin.MANUAL
     currency: CurrencyCode | None = None
+    is_private: bool = False  # confidential: creator + executive level only
 
     _blank_title = field_validator("title")(_blank_is_none)
     _blank_description = field_validator("description")(_blank_is_none)
@@ -85,6 +87,7 @@ class SalesRequestUpdate(InputModel):
     title: Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)] | None = None
     description: LongText | None = None
     currency: CurrencyCode | None = None
+    is_private: bool | None = None  # None keeps the current confidentiality
     expected_version: int = Field(ge=1)
 
     _blank_title = field_validator("title")(_blank_is_none)
@@ -184,6 +187,7 @@ class SalesRequestListItem(_Out):
     customer_name: str
     status: SalesRequestStatus
     origin: SalesRequestOrigin
+    is_private: bool
     created_at: datetime
     updated_at: datetime
 
@@ -204,6 +208,7 @@ class SalesRequestOut(_Out):
     status: SalesRequestStatus
     version: int
     currency: str | None
+    is_private: bool
     quotes: list[CustomerQuoteLink]
     can_edit: bool
     allowed_actions: list[str]
@@ -241,3 +246,44 @@ class CustomerQuoteOut(_Out):
     revisions: list[CustomerQuoteRevisionOut]
     created_at: datetime
     updated_at: datetime
+
+
+class RequestItemCandidateOut(_Out):
+    """A discovered supplier for one requested line. The observation stays in the search cache."""
+
+    result_id: uuid.UUID
+    rank: int
+    supplier_name: str | None
+    source_url: str
+    title: str | None
+    reported_price: Decimal | None
+    currency: str | None
+    observed_at: datetime
+
+
+class RequestItemOut(_Out):
+    id: uuid.UUID
+    line_number: int
+    name: str
+    product_code: str | None
+    manufacturer: str | None
+    model: str | None
+    quantity: Decimal | None
+    unit: str | None
+    # NULL searched_at means "not searched yet"; it never means "no suppliers were found".
+    searched_at: datetime | None
+    search_error: str | None
+    candidates: list[RequestItemCandidateOut]
+
+
+class RequestItemsOut(_Out):
+    request_id: uuid.UUID
+    source_document_id: uuid.UUID | None
+    duplicate: bool  # the identical file had already produced these lines
+    items: list[RequestItemOut]
+    issues: list[IssueOut]  # rows that could not be read; nothing was invented for them
+
+
+class RequestItemsSearchOut(_Out):
+    request_id: uuid.UUID
+    queued: int  # line items handed to the background supplier search

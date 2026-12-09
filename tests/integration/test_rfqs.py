@@ -263,11 +263,12 @@ async def test_rbac_and_ownership(world: World) -> None:
     # procurement staff (comparison.manage) may act on any request
     ok = await world.client.put(f"{RFQ}/{rfq['id']}", headers=BUYER, json=edit)
     assert ok.status_code == 200
-    # a viewer reads but never writes; the admin role has no inquiry permissions at all
+    # a viewer reads but never writes
     assert (await world.client.get(RFQ, headers=VIEWER)).status_code == 200
     assert (await world.client.post(RFQ, headers=VIEWER, json=payload())).status_code == 403
-    assert (await world.client.get(RFQ, headers=ADMIN)).status_code == 403
-    assert (await world.client.post(RFQ, headers=ADMIN, json=payload())).status_code == 403
+    # an organization admin carries the request permissions by default
+    assert (await world.client.get(RFQ, headers=ADMIN)).status_code == 200
+    assert (await world.client.post(RFQ, headers=ADMIN, json=payload())).status_code == 201
     assert (await world.client.get(RFQ)).status_code in (401, 403)
     assert (await world.client.get(f"{RFQ}/{uuid.uuid4()}", headers=VIEWER)).status_code == 404
 

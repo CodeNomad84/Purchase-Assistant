@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     ForeignKey,
     ForeignKeyConstraint,
@@ -40,6 +41,16 @@ class Organization(Base):
         JSONB, default=default_settings_document, server_default=text(INTERNATIONAL_SETTINGS_SQL)
     )
     settings_version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    #: Monthly metered-token allowance shared by the whole organization. NULL = no platform
+    #: AI allowance (the organization must bring its own key or AI features stay unavailable).
+    ai_monthly_token_quota: Mapped[int | None] = mapped_column(Integer)
+    #: Organization "bring your own key" settings. The key is Fernet-encrypted at rest and is
+    #: never returned by any API, log, or audit entry.
+    ai_byok_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    ai_byok_api_base: Mapped[str | None] = mapped_column(String(500))
+    ai_byok_api_key_encrypted: Mapped[str | None] = mapped_column(Text)
+    ai_byok_model: Mapped[str | None] = mapped_column(String(120))
+    ai_byok_updated_at: Mapped[datetime | None]
     created_at: Mapped[datetime] = created_at_col()
     updated_at: Mapped[datetime] = updated_at_col()
 

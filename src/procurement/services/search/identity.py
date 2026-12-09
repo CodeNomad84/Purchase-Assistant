@@ -9,7 +9,7 @@ import hashlib
 import json
 import uuid
 from dataclasses import dataclass
-from typing import Final
+from typing import Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -19,6 +19,9 @@ from procurement.legacy.normalize import NormalizationError, parse_currency
 from procurement.models.enums import SearchKind
 
 CACHE_SCHEMA_VERSION: Final = 1
+# "paid" = the configured live provider (Tavily/Serper/demo in a local deployment);
+# "free" = the keyless DuckDuckGo engine. They never share a cache entry.
+SearchMode = Literal["free", "paid"]
 
 
 class SearchInput(BaseModel):
@@ -34,6 +37,11 @@ class SearchInput(BaseModel):
     product_id: uuid.UUID | None = None
     refresh: bool = False  # explicit manual refresh: bypass the fresh-cache shortcut
     external: bool = True
+    # Which engine to ask. None = the deployment's configured default (paid when a paid key
+    # exists, otherwise the free engine). An explicit choice is honored and audited.
+    mode: SearchMode | None = None
+    # Confidential run: only the member who ran it (and the executive level) can reopen it.
+    is_private: bool = False
 
     @model_validator(mode="after")
     def _something_to_search(self) -> "SearchInput":

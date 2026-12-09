@@ -49,6 +49,7 @@ function NewRequestForm({
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [currency, setCurrency] = useState("");
+  const [isPrivate, setIsPrivate] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -65,6 +66,7 @@ function NewRequestForm({
           title: title.trim() || undefined,
           description: description.trim() || undefined,
           currency: currency.trim() ? currency.trim().toUpperCase() : undefined,
+          is_private: isPrivate,
         },
         email,
       );
@@ -139,6 +141,18 @@ function NewRequestForm({
             onChange={(e) => setCurrency(e.target.value.toUpperCase())}
           />
           <span className="text-xs text-slate-500">{f.currencyHint}</span>
+        </label>
+        <label className="flex items-start gap-2 text-sm">
+          <input
+            type="checkbox"
+            className="mt-1"
+            checked={isPrivate}
+            onChange={(e) => setIsPrivate(e.target.checked)}
+          />
+          <span>
+            {f.privateLabel}
+            <span className="mt-0.5 block text-xs text-slate-500">{f.privateHint}</span>
+          </span>
         </label>
       </div>
       <div className="flex items-center gap-3">
@@ -300,6 +314,14 @@ export default function SalesRequestsPage() {
                   <tr key={r.id} className="border-t border-slate-100" data-testid={`sales-request-${r.reference}`}>
                     <td className="px-3 py-2 font-medium" dir="ltr">
                       {r.reference}
+                      {r.is_private && (
+                        <span
+                          data-testid={`sales-request-private-${r.reference}`}
+                          className="ms-2 rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-xs font-normal text-amber-900"
+                        >
+                          {m.detail.privateLabel}
+                        </span>
+                      )}
                     </td>
                     <td className="px-3 py-2">{r.title ?? "—"}</td>
                     <td className="px-3 py-2">{r.customer_name}</td>

@@ -30,6 +30,8 @@ const PROCUREMENT_ONLY = { sales_enabled: false, procurement_enabled: true };
 test("shared surfaces are not tied to either business capability", () => {
   for (const path of [
     "/",
+    "/assistant",
+    "/dashboard",
     "/upload",
     "/catalog",
     "/catalog/product-1",
@@ -40,6 +42,8 @@ test("shared surfaces are not tied to either business capability", () => {
   ]) {
     assert.equal(accessForPath(path)?.capability, undefined, path);
   }
+  assert.deepEqual(accessForPath("/assistant")?.permissions, ["catalog.read"]);
+  assert.deepEqual(accessForPath("/dashboard")?.permissions, ["catalog.read"]);
   assert.deepEqual(accessForPath("/upload")?.permissions, ["catalog.import"]);
   assert.deepEqual(accessForPath("/catalog/product-1")?.permissions, ["catalog.read"]);
   assert.deepEqual(accessForPath("/admin/members")?.permissions, [

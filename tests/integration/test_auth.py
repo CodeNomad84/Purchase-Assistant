@@ -6,6 +6,7 @@ signs tokens with generated RSA keys - no mocks of the validation code.
 
 import uuid
 from collections.abc import AsyncIterator, Callable
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -29,6 +30,7 @@ from procurement.models import (
     RolePermission,
     User,
     UserRoleAssignment,
+    WebAuthnChallenge,
 )
 from procurement.models.enums import MembershipStatus
 from procurement.seed.run import seed
@@ -412,6 +414,52 @@ async def test_activity_extends_idle_window(env: Env) -> None:
     assert (await env.client.get("/api/v1/me")).status_code == 200
     async with env.sm() as session:
         assert (await session.execute(select(AuthSession))).scalar_one().idle_expires_at >= before
+
+
+async def test_sliding_idle_window_never_passes_the_absolute_expiry(env: Env) -> None:
+    await env.login(sub_of(MANAGER))
+    soon = utcnow() + timedelta(hours=1)
+    async with env.sm() as session, session.begin():
+        before = (await session.execute(select(AuthSession))).scalar_one()
+        await session.execute(
+            update(AuthSession).values(
+                last_seen_at=utcnow() - timedelta(hours=2), absolute_expires_at=soon
+            )
+        )
+    assert (await env.client.get("/api/v1/me")).status_code == 200
+    async with env.sm() as session:
+        row = (await session.execute(select(AuthSession))).scalar_one()
+        assert row.last_seen_at > before.last_seen_at  # activity was recorded
+        # A 24h idle window would end after `soon`; the absolute ceiling wins instead.
+        assert row.idle_expires_at <= soon
+
+
+async def test_passkey_registration_options_are_for_the_signed_in_user(env: Env) -> None:
+    await env.login(sub_of(MANAGER))
+    headers = await env.csrf()
+    r = await env.client.post("/api/v1/auth/passkeys/register/options", json={}, headers=headers)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    options = body["options"]
+    assert options["rp"]["id"] == "localhost"
+    assert options["user"]["name"] == MANAGER
+    assert options["challenge"] and body["challenge_id"]
+    async with env.sm() as session:
+        challenge = (
+            await session.execute(
+                select(WebAuthnChallenge).where(
+                    WebAuthnChallenge.id == uuid.UUID(body["challenge_id"])
+                )
+            )
+        ).scalar_one()
+    assert challenge.purpose == "registration" and challenge.user_id is not None
+    assert (await env.client.get("/api/v1/auth/passkeys", headers=headers)).json() == []
+
+
+async def test_passkey_management_requires_a_session(env: Env) -> None:
+    assert (await env.client.get("/api/v1/auth/passkeys")).status_code == 401
+    r = await env.client.post("/api/v1/auth/passkeys/register/options", json={})
+    assert r.status_code == 401
 
 
 async def test_garbage_cookie_is_unauthenticated(env: Env) -> None:

@@ -1,12 +1,24 @@
 """Customer-facing sales API. Permissions are checked in the service."""
 
 import uuid
+from collections.abc import AsyncIterator
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    Form,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+)
 
 from procurement.api.deps import PrincipalDep, SessionDep
 from procurement.api.organization import require_capability
+from procurement.core.config import Settings
 from procurement.models.enums import SalesRequestStatus
 from procurement.schemas.organization_settings import Capability
 from procurement.schemas.sales import (
@@ -17,14 +29,22 @@ from procurement.schemas.sales import (
     CustomerQuoteOut,
     CustomerQuoteRevisionCreate,
     CustomerUpdate,
+    RequestItemsOut,
+    RequestItemsSearchOut,
     SalesRequestCreate,
     SalesRequestOut,
     SalesRequestPage,
     SalesRequestTransition,
     SalesRequestUpdate,
 )
+from procurement.services.imports.files import CHUNK, FileStorage, MalwareScanner
 from procurement.services.sales.documents import QuoteDocumentFormat
+from procurement.services.sales.items import (
+    SalesRequestItemService,
+    run_request_item_searches,
+)
 from procurement.services.sales.service import SalesService
+from procurement.services.search.providers.base import SearchProvider
 
 router = APIRouter(
     prefix="/api/v1",
@@ -38,6 +58,19 @@ async def _service(principal: PrincipalDep, session: SessionDep) -> SalesService
 
 
 ServiceDep = Annotated[SalesService, Depends(_service)]
+
+
+def _item_service(
+    request: Request, principal: PrincipalDep, session: SessionDep
+) -> SalesRequestItemService:
+    settings: Settings = request.app.state.settings
+    storage: FileStorage = request.app.state.storage
+    scanner: MalwareScanner = request.app.state.scanner
+    return SalesRequestItemService(session, principal, settings, storage, scanner)
+
+
+ItemServiceDep = Annotated[SalesRequestItemService, Depends(_item_service)]
+
 
 Action = Literal["submit", "send", "cancel", "close", "accept", "reject"]
 
@@ -99,10 +132,89 @@ async def update_request(
     return await service.update_request(request_id, body)
 
 
+# ------------------------------------------------------------------------- requested line items
+async def _chunks(file: UploadFile) -> AsyncIterator[bytes]:
+    while chunk := await file.read(CHUNK):
+        yield chunk
+
+
+@router.post("/sales-requests/{request_id}/items", response_model=RequestItemsOut, status_code=201)
+async def upload_request_items(
+    request_id: uuid.UUID,
+    request: Request,
+    background: BackgroundTasks,
+    principal: PrincipalDep,
+    service: ItemServiceDep,
+    file: Annotated[UploadFile, File()],
+    encoding: Annotated[str | None, Form()] = None,
+) -> RequestItemsOut:
+    """Upload the customer's request sheet: its rows become line items, and the supplier search for
+    every line runs in the background so the upload response stays fast.
+
+    The response already lists the accepted lines and any row that could not be read; the search
+    results arrive with the next ``GET`` of the same path.
+    """
+    result = await service.upload(
+        request_id, file.filename or "request", _chunks(file), encoding or None
+    )
+    if not result.duplicate and result.items:
+        settings: Settings = request.app.state.settings
+        provider: SearchProvider = request.app.state.search_provider
+        free_provider: SearchProvider | None = getattr(
+            request.app.state, "free_search_provider", None
+        )
+        sessionmaker = request.app.state.sessionmaker
+        background.add_task(
+            run_request_item_searches,
+            sessionmaker,
+            principal,
+            settings,
+            provider,
+            request_id,
+            free_provider,
+        )
+    return result
+
+
+@router.get("/sales-requests/{request_id}/items", response_model=RequestItemsOut)
+async def list_request_items(request_id: uuid.UUID, service: ItemServiceDep) -> RequestItemsOut:
+    return await service.list_items(request_id)
+
+
+@router.post("/sales-requests/{request_id}/items/search", response_model=RequestItemsSearchOut)
+async def search_request_items(
+    request_id: uuid.UUID,
+    request: Request,
+    background: BackgroundTasks,
+    principal: PrincipalDep,
+    service: ItemServiceDep,
+) -> RequestItemsSearchOut:
+    """Retry the supplier search for lines that were never searched or whose search failed."""
+    queued = await service.queue_search(request_id)
+    if queued.queued:
+        settings: Settings = request.app.state.settings
+        provider: SearchProvider = request.app.state.search_provider
+        free_provider: SearchProvider | None = getattr(
+            request.app.state, "free_search_provider", None
+        )
+        sessionmaker = request.app.state.sessionmaker
+        background.add_task(
+            run_request_item_searches,
+            sessionmaker,
+            principal,
+            settings,
+            provider,
+            request_id,
+            free_provider,
+        )
+    return queued
+
+
 @router.post("/sales-requests/{request_id}/{action}", response_model=SalesRequestOut)
 async def transition_request(
     request_id: uuid.UUID, action: Action, body: SalesRequestTransition, service: ServiceDep
 ) -> SalesRequestOut:
+    """Declared last: a literal path such as ``/items`` must win over ``{action}``."""
     return await service.transition_request(request_id, action, body)
 
 

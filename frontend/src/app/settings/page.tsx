@@ -6,19 +6,25 @@ import { useI18n, useMessagesRef } from "@/lib/i18n";
 import { localizeDigits } from "@/lib/format";
 import {
   applyPreset,
+  profilesOf,
   sameSettings,
+  usesIranianProfile,
   type DateFormat,
   type NumberFormat,
   type OperatingProfile,
   type OrgSettings,
   type OrgSettingsOut,
   type PresetsOut,
+  type PriceDenomination,
 } from "@/lib/settings";
 import { useUser } from "@/lib/user";
 import { Alert, errorText } from "@/components/ui";
+import { AiUsagePanel } from "@/components/AiUsagePanel";
+import { PasskeyPanel } from "@/components/PasskeyPanel";
 
 const CONFIGURE = "organization.configure";
-const PROFILES: OperatingProfile[] = ["international", "iran", "custom"];
+const PROFILES: OperatingProfile[] = ["international", "iran", "iran_retail", "custom"];
+const DENOMINATIONS: PriceDenomination[] = ["currency", "toman"];
 const DATE_FORMATS: DateFormat[] = ["locale", "iso", "dmy", "mdy", "persian"];
 const NUMBER_FORMATS: NumberFormat[] = ["locale", "western", "european", "persian"];
 
@@ -74,8 +80,19 @@ export default function SettingsPage() {
     setSaved(null);
     setDraft({ ...draft, [key]: value });
   };
+  // Both profile slots are one decision: a duplicate or Toman-without-Iran would be rejected.
+  const setProfiles = (primary: OperatingProfile, second: OperatingProfile | null) => {
+    setSaved(null);
+    const next: OrgSettings = {
+      ...draft,
+      operating_profile: primary,
+      second_profile: second === primary ? null : second,
+    };
+    setDraft(usesIranianProfile(next) ? next : { ...next, price_denomination: "currency" });
+  };
   const dirty = !sameSettings(draft, server.settings);
   const direction = draft.language === "fa" ? "rtl" : "ltr";
+  const iranian = usesIranianProfile(draft);
 
   async function save() {
     if (!email || !draft || !server) return;
@@ -141,13 +158,50 @@ export default function SettingsPage() {
               <select
                 className={input}
                 value={draft.operating_profile}
-                onChange={(e) => set("operating_profile", e.target.value as OperatingProfile)}
+                onChange={(e) =>
+                  setProfiles(e.target.value as OperatingProfile, draft.second_profile)
+                }
               >
                 {PROFILES.map((p) => (
                   <option key={p} value={p}>{s.profiles[p]}</option>
                 ))}
               </select>
             </label>
+            <label className="block text-sm">
+              {s.secondProfile}
+              <select
+                className={input}
+                value={draft.second_profile ?? ""}
+                onChange={(e) =>
+                  setProfiles(
+                    draft.operating_profile,
+                    e.target.value === "" ? null : (e.target.value as OperatingProfile),
+                  )
+                }
+              >
+                <option value="">{s.noSecondProfile}</option>
+                {PROFILES.filter((p) => p !== draft.operating_profile && p !== "custom").map((p) => (
+                  <option key={p} value={p}>{s.profiles[p]}</option>
+                ))}
+              </select>
+            </label>
+            <p className="text-xs text-slate-600">
+              {s.profileRule} ({s.activeProfiles}: {profilesOf(draft).map((p) => s.profiles[p]).join(" + ")})
+            </p>
+            <label className="block text-sm">
+              {s.priceDenomination}
+              <select
+                className={input}
+                value={draft.price_denomination}
+                disabled={!iranian}
+                onChange={(e) => set("price_denomination", e.target.value as PriceDenomination)}
+              >
+                {DENOMINATIONS.map((d) => (
+                  <option key={d} value={d}>{s.denominations[d]}</option>
+                ))}
+              </select>
+            </label>
+            <p className="text-xs text-slate-600">{s.denominationHint}</p>
             <div className="flex flex-wrap items-center gap-3 text-sm">
               <button
                 type="button"
@@ -247,6 +301,13 @@ export default function SettingsPage() {
           <span className="text-sm text-slate-600">{s.version}: {num(server.version)}</span>
         </div>
       </form>
+
+      {email && (
+        <>
+          <AiUsagePanel email={email} canEdit={canEdit} />
+          <PasskeyPanel email={email} />
+        </>
+      )}
     </div>
   );
 }

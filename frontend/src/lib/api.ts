@@ -41,6 +41,128 @@ export interface Dashboard {
   recent_activity: ActivityItem[];
 }
 
+/** One stored row with the stored date that makes it worth attention. Never a prediction. */
+export type AlertSeverity = "critical" | "warning" | "info";
+export type AlertKind =
+  | "rfq_no_quotes"
+  | "rfq_due_soon"
+  | "supplier_quote_expiring"
+  | "supplier_quote_expired"
+  | "approval_aging"
+  | "request_needs_review"
+  | "customer_quote_expiring"
+  | "customer_quote_expired";
+export type AlertEntityType = "inquiry" | "quote" | "approval" | "sales_request" | "customer_quote";
+
+export interface AlertItem {
+  /** "{kind}:{entity_id}" — stable for React keys and for citing. */
+  id: string;
+  kind: AlertKind;
+  severity: AlertSeverity;
+  entity_type: AlertEntityType;
+  entity_id: string;
+  /** The page where the user can act on the row. */
+  href: string;
+  reference: string;
+  counterparty: string | null;
+  /** The stored date the alert is about (null for ageing-only alerts). */
+  due_on: string | null;
+  days_remaining: number | null;
+  age_days: number | null;
+  /** The stored total of the quotation, never a recomputation. */
+  amount: string | null;
+  currency: string | null;
+  message: string;
+}
+
+export interface AlertCounts {
+  critical: number;
+  warning: number;
+  info: number;
+}
+
+export interface AlertsBoard {
+  generated_at: string;
+  within_days: number;
+  total: number;
+  counts: AlertCounts;
+  items: AlertItem[];
+}
+
+/** The default window the API uses when the caller does not ask for a wider one. */
+export const ALERTS_DEFAULT_WITHIN_DAYS = 7;
+/** Mirrors the server's bound so the UI can never send a value the API would reject. */
+export const ALERTS_MAX_WITHIN_DAYS = 60;
+
+/** GET /api/v1/alerts — read-only, scoped to what the caller may read. */
+export function alertsGet(
+  devUser: string | undefined,
+  withinDays: number = ALERTS_DEFAULT_WITHIN_DAYS,
+): Promise<AlertsBoard> {
+  return apiGet<AlertsBoard>(`/api/v1/alerts?within_days=${withinDays}`, devUser);
+}
+
+export type ChatMode = "ai" | "deterministic";
+export type AiOutcome = "accepted" | "rejected" | "unavailable" | "not_configured";
+
+/** What the attached file was read as. Preview only: nothing was imported. */
+export interface AttachmentSummary {
+  filename: string;
+  sha256: string;
+  doc_type: string;
+  confidence: number;
+  method: "ai" | "rules";
+  line_count: number;
+  estimated_total: string | null;
+  currency: string | null;
+  reasons: string[];
+  href: string;
+}
+
+export interface ChatSource {
+  kind: "alert" | "count" | "price_spread" | "attachment";
+  label: string;
+  href: string | null;
+}
+
+export interface ChatTrace {
+  provider: string;
+  model: string;
+  prompt_version: string;
+  schema_version: string;
+  outcome: AiOutcome;
+  error: string | null;
+}
+
+export interface ChatReply {
+  answer: string;
+  /** "ai" only when a validated model answer was actually applied. */
+  mode: ChatMode;
+  /** False when no model was called, or when it could not answer from the stored records. */
+  grounded: boolean;
+  notice: string | null;
+  sources: ChatSource[];
+  attachment: AttachmentSummary | null;
+  trace: ChatTrace;
+}
+
+/** POST /api/v1/assistant/chat — one grounded question, no attachment. */
+export function assistantChat(
+  message: string,
+  devUser: string,
+  withinDays: number = ALERTS_DEFAULT_WITHIN_DAYS,
+): Promise<ChatReply> {
+  return apiPost<ChatReply>(`/api/v1/assistant/chat?within_days=${withinDays}`, { message }, devUser);
+}
+
+/**
+ * POST /api/v1/assistant/chat/file — the same question with one attached document. The file is only
+ * detected; the call creates no import job and no business row.
+ */
+export function assistantChatFile(form: FormData, devUser: string): Promise<ChatReply> {
+  return apiUpload<ChatReply>("/api/v1/assistant/chat/file", form, devUser);
+}
+
 export interface AuthOrganization {
   id: string;
   name: string;
@@ -51,6 +173,7 @@ export interface AuthSession {
   auth_mode: "session" | "development" | "none";
   login_available: boolean;
   dev_auth_enabled: boolean;
+  passkey_login_available: boolean;
   user: { email: string; display_name: string } | null;
   is_platform_admin: boolean;
   organization: AuthOrganization | null;
@@ -123,6 +246,7 @@ async function request<T>(path: string, init: RequestInit, devUser?: string): Pr
     if (response.status === 401) unauthorizedListeners.forEach((l) => l());
     throw new ApiError(response.status, code, message);
   }
+  if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
 }
 
@@ -165,6 +289,43 @@ export function apiPut<T>(path: string, body: unknown, devUser: string): Promise
     },
     devUser,
   );
+}
+
+export function apiDelete(path: string, devUser: string): Promise<void> {
+  return request<void>(path, { method: "DELETE" }, devUser);
+}
+
+/** The AI allowance meter. Key material is deliberately absent: only its source is reported. */
+export interface AiUsage {
+  month_start: string;
+  used_tokens: number;
+  quota_tokens: number | null;
+  remaining_tokens: number | null;
+  percent_used: number | null;
+  platform_configured: boolean;
+  byok_enabled: boolean;
+  byok_configured: boolean;
+  byok_api_base: string | null;
+  byok_model: string | null;
+  byok_updated_at: string | null;
+  key_source: "platform" | "byok" | "none";
+  encryption_available: boolean;
+}
+
+/** A write-only BYOK change: omit ``api_key`` to keep the stored key, "" to remove it. */
+export interface AiByokUpdate {
+  enabled: boolean;
+  api_base?: string | null;
+  api_key?: string;
+  model?: string | null;
+}
+
+export interface Passkey {
+  id: string;
+  label: string;
+  created_at: string;
+  last_used_at: string | null;
+  transports: string[];
 }
 
 export interface Me {
@@ -306,6 +467,103 @@ export interface ImportListItem {
   summary: Record<string, number>;
 }
 
+/** Smart detection: what a stored upload appears to be, before any import job exists. */
+export type DocType = "product_catalog" | "supplier_quotation" | "customer_request" | "unknown";
+
+export interface DetectedLine {
+  line: number;
+  table: string;
+  row: number;
+  name: string | null;
+  product_code: string | null;
+  description: string | null;
+  manufacturer: string | null;
+  unit: string | null;
+  quantity: string | null;
+  unit_price: string | null;
+  currency: string | null;
+  lead_time_days: string | null;
+  quoted_on: string | null;
+  /** Recomputed quantity x unit price (4 places); the document's printed total only when it cannot be recomputed. */
+  total_price: string | null;
+  /** A human has to look at this row: the total disagreed, or a commercial field is missing. */
+  needs_review: boolean;
+  /** Canonical fields this row actually filled; a short list is a weak reading, not an error. */
+  fields_detected: string[];
+  confidence: number;
+}
+
+/**
+ * One row exactly as the reviewer approved it. Every value is optional and re-validated on the
+ * server (money, currency, unit), so a corrected cell can be cleared but never trusted blindly.
+ */
+export interface ReviewedLine {
+  product_name: string | null;
+  technical_spec: string | null;
+  maker_brand: string | null;
+  part_number: string | null;
+  supplier_name: string | null;
+  quantity: string | null;
+  unit: string | null;
+  unit_price: string | null;
+  total_price: string | null;
+  currency: string | null;
+}
+
+export interface DetectionCommitPayload {
+  /** The hash of the file the rows were read from: a different file is refused. */
+  sha256: string;
+  lines: ReviewedLine[];
+  acknowledge_skipped: boolean;
+}
+
+export interface DetectionMetadata {
+  title: string | null;
+  document_number: string | null;
+  document_date: string | null;
+  supplier_name: string | null;
+  customer_name: string | null;
+  currency: string | null;
+  /** "document" = printed label, "ai" = model only, "merged" = both. */
+  source: "document" | "ai" | "merged";
+}
+
+export interface AiTrace {
+  provider: string;
+  model: string;
+  prompt_version: string;
+  schema_version: string;
+  outcome: "accepted" | "rejected" | "unavailable" | "not_configured";
+  error: string | null;
+}
+
+export interface DocDetection {
+  filename: string;
+  kind: string;
+  sha256: string;
+  size_bytes: number;
+  parser_name: string | null;
+  parser_version: string | null;
+  doc_type: DocType;
+  confidence: number;
+  /** "ai" only when a validated model answer was actually applied; otherwise "rules". */
+  method: "ai" | "rules";
+  reasons: string[];
+  metadata: DetectionMetadata;
+  columns: string[];
+  mapping: Record<string, string>;
+  header_row: number | null;
+  preamble_rows_skipped: number;
+  lines: DetectedLine[];
+  lines_truncated: boolean;
+  counts: Record<string, number>;
+  /** Indicative sum of the amounts the document itself prints (never a stored total). */
+  estimated_total: string | null;
+  issues: Issue[];
+  text_excerpt: string;
+  ai: AiTrace | null;
+}
+
 export interface PriceRange {
   currency: string;
   lowest: string;
@@ -353,13 +611,20 @@ export interface ProductQuote {
   is_demo: boolean;
 }
 
+export interface ProductProvenance {
+  import_job_id: string | null;
+  sheet: string | null;
+  row: number | null;
+  raw_fields: Record<string, string | null> | null;
+}
+
 export interface ProductDetail {
   product: Product;
   aliases: string[];
   suppliers: { supplier_id: string; name: string; status: string; country_code: string | null; is_demo: boolean }[];
   quotes: ProductQuote[];
   review_reasons: { code: string; candidate_products: string[] }[];
-  provenance: Record<string, unknown> | null;
+  provenance: ProductProvenance | null;
 }
 
 export interface SearchIdentity {
@@ -416,6 +681,18 @@ export interface Availability {
   is_demo: boolean;
 }
 
+/** What this organization recorded about the supplier; never inferred from a search result. */
+export interface KnownSupplier {
+  id: string;
+  name: string;
+  status: string;
+  is_trusted: boolean;
+  credit_rating: string | null;
+  /** On file from onboarding; context for the buyer, never a fact about this listing. */
+  payment_terms: string | null;
+  incoterms: string | null;
+}
+
 export interface Candidate {
   result_id: string;
   supplier_name: string | null;
@@ -429,7 +706,13 @@ export interface Candidate {
   lead_time_days: number | null;
   observed_at: string;
   availability: Availability;
-  known_supplier: { id: string; name: string; status: string } | null;
+  /**
+   * `provider_listing` = the engine returned this site; `ai_suggested` = a model proposed it and
+   * nobody has opened the page yet. The UI must show which one it is.
+   */
+  verification: "provider_listing" | "ai_suggested";
+  confidence: "high" | "medium" | "low" | null;
+  known_supplier: KnownSupplier | null;
   uncertainty: string[];
 }
 
@@ -440,6 +723,8 @@ export interface SearchResponse {
   historical_quotes: HistoricalQuote[];
   external: {
     mode: "demo" | "live";
+    /** Which engine answered: the keyless free provider or the paid one. */
+    search_mode: "free" | "paid";
     provider: string;
     requested: boolean;
     notice: string;
@@ -468,6 +753,35 @@ export interface SearchRequestBody {
   product_id?: string;
   refresh?: boolean;
   external?: boolean;
+  /** Omit to let the server pick (paid when configured, otherwise the free engine). */
+  mode?: "free" | "paid";
+}
+
+/** Upload -> search: one grounded web search per product a confirmed import created. */
+export interface FromImportItem {
+  product_id: string;
+  product_name: string;
+  search_id: string | null;
+  search_mode: "free" | "paid" | null;
+  provider: string | null;
+  mode: "demo" | "live" | null;
+  notice: string | null;
+  candidates: number;
+  top_supplier: string | null;
+  top_price: string | null;
+  top_currency: string | null;
+  top_url: string | null;
+  /** A product that could not be searched reports why here; the other products still ran. */
+  error: string | null;
+}
+
+export interface FromImportResult {
+  job_id: string;
+  mode: "free" | "paid" | null;
+  requested_external: boolean;
+  items: FromImportItem[];
+  searched: number;
+  failed: number;
 }
 
 export interface HistoryItem {
@@ -599,6 +913,14 @@ export interface LinePrice {
   quoted_unit: string | null;
 }
 
+/** What this organization recorded when it onboarded the supplier; the score never reads it. */
+export interface SupplierTerms {
+  is_trusted: boolean;
+  credit_rating: string | null;
+  payment_terms: string | null;
+  incoterms: string | null;
+}
+
 export interface EntryResult {
   quote_id: string;
   quotation_reference: string | null;
@@ -614,7 +936,10 @@ export interface EntryResult {
     quoted_on: string | null;
     valid_until: string | null;
     payment_terms: string | null;
+    /** The delivery rule the quotation itself names; never borrowed from the supplier record. */
+    incoterms: string | null;
   };
+  supplier_terms: SupplierTerms;
   price_score: string | null;
   lead_time_score: string | null;
   weighted_score: string | null;
@@ -1038,6 +1363,8 @@ export interface SalesRequestListItem {
   customer_name: string;
   status: SalesRequestStatus;
   origin: SalesRequestOrigin;
+  /** Confidential: only the member who created it and the executive level can see it. */
+  is_private: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -1053,6 +1380,7 @@ export interface SalesRequestCreateInput {
   title?: string;
   description?: string;
   currency?: string;
+  is_private?: boolean;
 }
 
 export interface CustomerQuoteLink {
@@ -1075,11 +1403,51 @@ export interface SalesRequest {
   status: SalesRequestStatus;
   version: number;
   currency: string | null;
+  is_private: boolean;
   quotes: CustomerQuoteLink[];
   can_edit: boolean;
   allowed_actions: string[];
   created_at: string;
   updated_at: string;
+}
+
+export interface RequestItemCandidate {
+  result_id: string;
+  rank: number;
+  supplier_name: string | null;
+  source_url: string;
+  title: string | null;
+  reported_price: string | null;
+  currency: string | null;
+  observed_at: string;
+}
+
+export interface RequestItem {
+  id: string;
+  line_number: number;
+  name: string;
+  product_code: string | null;
+  manufacturer: string | null;
+  model: string | null;
+  quantity: string | null;
+  unit: string | null;
+  /** NULL means "not searched yet" - it never means "no supplier exists". */
+  searched_at: string | null;
+  search_error: string | null;
+  candidates: RequestItemCandidate[];
+}
+
+export interface RequestItems {
+  request_id: string;
+  source_document_id: string | null;
+  duplicate: boolean;
+  items: RequestItem[];
+  issues: Issue[];
+}
+
+export interface RequestItemsSearch {
+  request_id: string;
+  queued: number;
 }
 
 export interface CustomerQuoteLine {

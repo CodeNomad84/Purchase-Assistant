@@ -120,7 +120,10 @@ async def test_submit_needs_a_recommendation_permission_and_a_reviewer(world: Wo
     assert r.status_code == 409 and "recommendation" in r.json()["error"]["message"].lower()
     cmp = await recommended_from(world, cmp)
     assert (await submit(world, cmp, VIEWER)).status_code == 403
-    assert (await submit(world, cmp, ADMIN)).status_code == 403
+    # an organization admin may submit (approval.submit is operational), but has no review duty,
+    # so it hits the same "no eligible reviewer" wall as anyone else while no reviewer exists
+    r = await submit(world, cmp, ADMIN)
+    assert r.status_code == 409 and "eligible reviewer" in r.json()["error"]["message"]
     # the default route needs a Procurement Manager; none exists yet
     r = await submit(world, cmp)
     assert r.status_code == 409 and "eligible reviewer" in r.json()["error"]["message"]

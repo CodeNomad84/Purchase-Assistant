@@ -3,6 +3,7 @@ from decimal import Decimal
 
 import httpx
 import pytest
+from pydantic import SecretStr
 
 from procurement.core.config import Settings
 from procurement.core.errors import AppError
@@ -24,7 +25,8 @@ from procurement.services.search.providers.base import (
     keep_safe,
 )
 from procurement.services.search.providers.demo import DemoProvider
-from procurement.services.search.providers.factory import build_provider
+from procurement.services.search.providers.factory import UnconfiguredProvider, build_provider
+from procurement.services.search.service import candidate_confidence, candidate_verification
 from procurement.services.search.urlsafety import is_public_http_url
 
 NOW = datetime(2026, 10, 20, 12, 0, tzinfo=UTC)
@@ -353,5 +355,52 @@ def test_provider_selection() -> None:
         build_provider(settings(search_provider="serper"))
 
 
+def test_staging_and_production_never_fall_back_to_demo_data() -> None:
+    for env in ("staging", "production"):
+        strict = settings().model_copy(update={"app_env": env})
+        # No key at all: the API still starts, but external discovery reports a setup notice.
+        for choice in ("auto", "tavily", "serper", "demo"):
+            provider = build_provider(
+                strict.model_copy(update={"search_provider": choice}),
+            )
+            assert isinstance(provider, UnconfiguredProvider), (env, choice)
+            assert provider.configured is False and provider.is_demo is False
+        # A configured live provider still wins, and `auto` prefers Tavily over Serper.
+        both = strict.model_copy(
+            update={
+                "search_provider": "auto",
+                "tavily_api_key": SecretStr("t"),
+                "serper_api_key": SecretStr("s"),
+            }
+        )
+        assert build_provider(both).name == "tavily"
+        serper_only = strict.model_copy(
+            update={"search_provider": "auto", "serper_api_key": SecretStr("s")}
+        )
+        assert build_provider(serper_only).name == "serper"
+
+
 def test_api_keys_are_secret_in_settings_repr() -> None:
     assert "sekret" not in repr(settings(tavily_api_key="sekret"))
+
+
+# ------------------------------------------------- AI suggestions are labelled, never disguised
+def test_an_ai_suggestion_is_never_shown_as_a_provider_listing() -> None:
+    # The badge is the only thing telling a buyer that nothing opened this link, so the mapping has
+    # to be exact: the label the provider wrote, or a search-engine listing - there is no third state.
+    assert candidate_verification({"verification": "ai_suggested"}) == "ai_suggested"
+    assert candidate_verification({"verification": "provider_listing"}) == "provider_listing"
+    assert candidate_verification({}) == "provider_listing"
+    assert candidate_verification(None) == "provider_listing"
+    # A near miss is not a suggestion: it stays a listing rather than inventing a third category.
+    assert candidate_verification({"verification": "AI_SUGGESTED"}) == "provider_listing"
+    assert candidate_verification({"snippet": "ai_suggested"}) == "provider_listing"
+
+
+def test_confidence_is_one_of_three_words_or_nothing() -> None:
+    for word in ("high", "medium", "low"):
+        assert candidate_confidence({"confidence": word}) == word
+    assert candidate_confidence({"confidence": "certain"}) is None
+    assert candidate_confidence({"confidence": 0.9}) is None
+    assert candidate_confidence({}) is None
+    assert candidate_confidence(None) is None

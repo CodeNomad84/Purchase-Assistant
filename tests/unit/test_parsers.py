@@ -1,13 +1,25 @@
 from collections.abc import Sequence
 from pathlib import Path
 
-from procurement.legacy.models import FileStatus, ParseOptions
+from procurement.legacy.models import FileKind, FileStatus, ParseOptions
 from procurement.legacy.parsers.csv_parser import CsvParser
+from procurement.legacy.parsers.docx_parser import DocxParser
+from procurement.legacy.parsers.factory import NoDeterministicParser, parser_for
 from procurement.legacy.parsers.ocr import OcrResult, OcrTable
 from procurement.legacy.parsers.pdf_parser import PdfParser
+from procurement.legacy.parsers.xls_parser import XlsParser
 from procurement.legacy.parsers.xlsx_parser import XlsxParser
 from procurement.legacy.validate import validate_records
-from tests.fixtures.builders import GOOD_ROWS, make_scanned_pdf, make_text_pdf, make_xlsx
+from procurement.services.imports.mapping import auto_map, header_score
+from tests.fixtures.builders import (
+    GOOD_ROWS,
+    make_docx,
+    make_scanned_pdf,
+    make_text_pdf,
+    make_xls,
+    make_xlsx,
+    make_xlsx_with_preamble,
+)
 
 FIXTURES = Path(__file__).parent.parent / "fixtures"
 SHA = "b" * 64
@@ -212,3 +224,154 @@ def test_corrupt_pdf_is_failed_without_leaking_content(tmp_path: Path) -> None:
     result = parse(PdfParser(), path)
     assert result.status is FileStatus.FAILED
     assert result.errors[0].code == "PDF_UNREADABLE"
+
+
+# ---------------------------------------------------------------- XLS (legacy BIFF)
+
+
+def test_xls_values_types_and_provenance(tmp_path: Path) -> None:
+    result = parse(XlsParser(), make_xls(tmp_path / "a.xls"))
+    assert result.status is FileStatus.PARSED
+    assert len(result.records) == len(GOOD_ROWS)
+    first = result.records[0]
+    assert (first.table, first.row) == ("Lines", 2)
+    assert first.raw_fields["Qty"] == "1200"
+    assert first.raw_fields["Target Price"] == "0.12"
+    assert first.raw_fields["Needed By"].startswith("2026-03-01")
+    assert first.cell_types["Needed By"] == "datetime"
+    assert [v.status for v in validate_records(result.records)] == ["valid"] * 3
+
+
+def test_xls_hidden_sheet_is_reported_not_silently_ignored(tmp_path: Path) -> None:
+    result = parse(XlsParser(), make_xls(tmp_path / "h.xls", hidden_sheet=True))
+    assert result.status is FileStatus.PARSED_WITH_ERRORS
+    assert [e.code for e in result.errors] == ["SHEET_NOT_PROCESSED"]
+    assert {r.table for r in result.records} == {"Lines"}
+
+
+def test_xls_corrupt_file_is_failed_status(tmp_path: Path) -> None:
+    path = tmp_path / "bad.xls"
+    path.write_bytes(b"not a BIFF workbook at all")
+    result = parse(XlsParser(), path)
+    assert result.status is FileStatus.FAILED
+    assert result.errors[0].code == "XLS_UNREADABLE"
+    assert result.records == []
+
+
+# ---------------------------------------------------------------- DOCX
+
+
+def test_docx_tables_become_records_and_paragraphs_are_sampled(tmp_path: Path) -> None:
+    result = parse(DocxParser(), make_docx(tmp_path / "q.docx"))
+    assert result.status is FileStatus.PARSED
+    assert [r.raw_fields["Description"] for r in result.records] == [
+        "Hex bolt M8x40",
+        "Washer M8",
+    ]
+    assert result.records[0].table == "table1"
+    assert result.records[0].row == 2  # row 1 is the header inside the Word table
+    assert "Quotation No: Q-7001" in result.text_sample  # letterhead reaches the sample
+    assert [v.status for v in validate_records(result.records)] == ["valid", "valid"]
+
+
+def test_docx_second_table_is_its_own_table(tmp_path: Path) -> None:
+    result = parse(DocxParser(), make_docx(tmp_path / "two.docx", second_table=True))
+    assert sorted({r.table for r in result.records}) == ["table1", "table2"]
+
+
+def test_docx_without_tables_keeps_the_text_and_says_so(tmp_path: Path) -> None:
+    result = parse(DocxParser(), make_docx(tmp_path / "prose.docx", tables=False))
+    assert result.status is FileStatus.PARSED_WITH_ERRORS
+    assert [e.code for e in result.errors] == ["NO_TABLES"]
+    assert "Supplier: Acme GmbH" in result.text_sample
+    assert result.records == []
+
+
+def test_corrupt_docx_is_failed_status(tmp_path: Path) -> None:
+    path = tmp_path / "bad.docx"
+    path.write_bytes(b"definitely not an OOXML package")
+    result = parse(DocxParser(), path)
+    assert result.status is FileStatus.FAILED
+    assert result.errors[0].code == "DOCX_UNREADABLE"
+
+
+# ------------------------------------------------ header detection (shared by tabular parsers)
+
+
+def test_header_detection_scans_past_a_title_block(tmp_path: Path) -> None:
+    rows = [["RFQ-1", 1, "Bolt", 10, "pcs", 1.5, "EUR", None, None]]
+    xlsx = make_xlsx_with_preamble(
+        tmp_path / "p.xlsx", [["Price list 2026"], ["Supplier: Acme GmbH"]], rows
+    )
+    xls = make_xls(
+        tmp_path / "p.xls",
+        preamble=[["Price list 2026"], ["Supplier: Acme GmbH"]],
+        rows=rows,
+    )
+    for path, parser in ((xlsx, XlsxParser), (xls, XlsParser)):
+        result = parse(parser(header_score=header_score), path)
+        assert result.preamble_rows_skipped == 2, path.name
+        [record] = result.records
+        assert record.row == 4, path.name  # data starts after the third physical row
+        assert result.header_rows == {"Lines": 3}, path.name
+        assert record.raw_fields["Description"] == "Bolt"
+        assert record.raw_fields["Qty"] == "10"
+
+
+def test_without_a_scorer_the_first_non_empty_row_stays_the_header(tmp_path: Path) -> None:
+    """The legacy pipeline (no scorer) must keep its historical byte-for-byte behaviour."""
+    path = make_xls(
+        tmp_path / "legacy.xls",
+        preamble=[["Price list 2026"]],
+        rows=[["RFQ-1", 1, "Bolt", 10, "pcs", 1.5, "EUR", None, None]],
+    )
+    result = parse(XlsParser(), path)
+    # The title row becomes the header, so the real header row is read as data - unchanged from
+    # the pre-detection behaviour, issues and all.
+    assert [record.row for record in result.records] == [2, 3]
+    assert result.records[0].raw_fields["Price list 2026"] == "Inquiry Ref"
+    assert len(result.records[0].raw_fields) == 9  # unnamed columns become column_N, none dropped
+    assert "Description" not in result.records[0].raw_fields
+    assert result.header_rows == {"Lines": 1}
+    assert result.preamble_rows_skipped == 0
+
+
+def test_a_grouped_word_header_is_flattened_into_one_column_row(tmp_path: Path) -> None:
+    """A merged Word header (group cell above the column names) is one header, not a data row."""
+    path = make_docx(
+        tmp_path / "grouped.docx",
+        [
+            ["Item", "", "Specifications", "Specifications"],
+            ["Name", "Code", "Model", "Part No."],
+            ["Hex bolt M8x40", "FX-HB-1", "M8", "40 mm"],
+        ],
+    )
+    result = parse(DocxParser(header_score=header_score), path)
+
+    assert result.header_rows == {"table1": 1}
+    assert result.preamble_rows_skipped == 0
+    [record] = result.records  # the column-name row was part of the header, not an item
+    assert record.row == 3
+    assert list(record.raw_fields) == [
+        "Item \u2014 Name",
+        "Code",
+        "Specifications \u2014 Model",
+        "Specifications \u2014 Part No.",
+    ]
+    assert record.raw_fields["Item \u2014 Name"] == "Hex bolt M8x40"
+    # ...and the qualified labels are recognised by the same alias table.
+    fields, _ = auto_map(record.raw_fields)
+    assert fields["name"] == "Item \u2014 Name"
+    assert fields["model"] == "Specifications \u2014 Model"
+
+
+def test_factory_dispatches_every_kind_and_refuses_images() -> None:
+    import pytest
+
+    assert isinstance(parser_for(FileKind.CSV), CsvParser)
+    assert isinstance(parser_for(FileKind.XLSX), XlsxParser)
+    assert isinstance(parser_for(FileKind.XLS), XlsParser)
+    assert isinstance(parser_for(FileKind.DOCX), DocxParser)
+    assert isinstance(parser_for(FileKind.PDF), PdfParser)
+    with pytest.raises(NoDeterministicParser):
+        parser_for(FileKind.IMAGE)

@@ -35,3 +35,6 @@
 		reverse_proxy frontend:3000
 	}
 }
+staging.tradeflow.meysamai.ir {
+	reverse_proxy host.docker.internal:8082
+}

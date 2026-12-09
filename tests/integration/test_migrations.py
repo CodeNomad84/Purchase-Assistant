@@ -49,10 +49,15 @@ EXPECTED_TABLES = {
     "inquiry_approvals",
     "search_caches",
     "search_cache_results",
+    "sales_request_items",
+    "sales_request_item_candidates",
     "availability_checks",
     "auth_sessions",
     "auth_login_attempts",
     "password_reset_tokens",  # belongs to a user; organization_id is audit context only
+    "webauthn_credentials",  # passkeys belong to a user, not an organization
+    "webauthn_challenges",
+    "ai_usage_logs",  # token metering per organization
     "organization_memberships",
     "platform_admins",
     "platform_audit_events",

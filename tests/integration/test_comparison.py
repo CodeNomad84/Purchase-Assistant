@@ -46,7 +46,8 @@ async def test_only_inquiries_with_quotations_are_offered_and_tenants_are_separa
     r = await world.client.get(f"{CMP}/inquiries", headers=BUYER)
     assert [(i["reference"], i["quote_count"]) for i in r.json()] == [("RFQ-100", 1)]
     assert empty
-    assert (await world.client.get(f"{CMP}/inquiries", headers=OTHER_ADMIN)).status_code == 403
+    # another tenant's administrator carries the same permissions but sees only their own data
+    assert (await world.client.get(f"{CMP}/inquiries", headers=OTHER_ADMIN)).json() == []
 
 
 async def test_create_pins_latest_revisions_and_groups_currencies_separately(world: World) -> None:
@@ -260,9 +261,9 @@ async def test_permissions_capability_and_tenant_isolation(world: World) -> None
     assert (
         await world.client.put(url, headers=VIEWER, json={"expected_version": 1, "title": "x"})
     ).status_code == 403
-    # an organization admin has no commercial permissions
-    assert (await world.client.get(url, headers=ADMIN)).status_code == 403
-    assert (await world.client.get(CMP, headers=ADMIN)).status_code == 403
+    # an organization admin carries the operational permissions by default (no review authority)
+    assert (await world.client.get(url, headers=ADMIN)).status_code == 200
+    assert [c["id"] for c in (await world.client.get(CMP, headers=ADMIN)).json()] == [cmp["id"]]
     # another tenant cannot see it, and cannot use this tenant's inquiry
     other = await world.make_member(
         "other.buyer@other.example", "Buyer / Purchaser", org=world.other_org

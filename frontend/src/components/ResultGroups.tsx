@@ -65,7 +65,29 @@ export function ResultGroups({
         <td className="px-3 py-2">
           {e.source.lead_time_days === null ? none : `${num(e.source.lead_time_days)} ${m.days}`}
         </td>
-        <td className="px-3 py-2">{e.source.payment_terms ?? none}</td>
+        <td className="px-3 py-2">
+          <div>{e.source.payment_terms ?? none}</div>
+          <div className="text-xs text-slate-600" data-testid={`incoterms-${e.supplier_name}`}>
+            {m.colIncoterms}: {e.source.incoterms ?? m.notProvided}
+          </div>
+        </td>
+        {/* What this organization recorded at onboarding: shown next to the numbers, never scored. */}
+        <td className="px-3 py-2 text-xs" data-testid={`record-${e.supplier_name}`}>
+          <div>
+            <Badge tone={e.supplier_terms.is_trusted ? "green" : "slate"}>
+              {e.supplier_terms.is_trusted ? m.trusted : m.notVetted}
+            </Badge>
+          </div>
+          <div className="text-slate-600">
+            {m.creditRating}: {e.supplier_terms.credit_rating ?? m.notProvided}
+          </div>
+          <div className="text-slate-600">
+            {m.paymentTermsOnFile}: {e.supplier_terms.payment_terms ?? m.notProvided}
+          </div>
+          <div className="text-slate-600">
+            {m.incotermsOnFile}: {e.supplier_terms.incoterms ?? m.notProvided}
+          </div>
+        </td>
         <td className="px-3 py-2">
           {e.source.valid_until ? formatDate(e.source.valid_until, { ...dateOptions }) : none}
         </td>
@@ -102,7 +124,7 @@ export function ResultGroups({
       {e.lines && (
         <tr className="bg-slate-50">
           <td />
-          <td colSpan={selectable ? 8 : 7} className="px-3 py-1 text-xs">
+          <td colSpan={selectable ? 9 : 8} className="px-3 py-1 text-xs">
             <button
               type="button"
               className="underline"
@@ -147,6 +169,7 @@ export function ResultGroups({
                   <th className="px-3 py-2 text-start">{m.colTotal}</th>
                   <th className="px-3 py-2 text-start">{m.colLead}</th>
                   <th className="px-3 py-2 text-start">{m.colTerms}</th>
+                  <th className="px-3 py-2 text-start">{m.colRecord}</th>
                   <th className="px-3 py-2 text-start">{m.colValid}</th>
                   <th className="px-3 py-2 text-start">{m.colScore}</th>
                   <th className="px-3 py-2 text-start">{m.colFlags}</th>
@@ -156,6 +179,7 @@ export function ResultGroups({
               <tbody>{g.entries.map(row)}</tbody>
             </table>
           </div>
+          <p className="mt-1 text-xs text-slate-500">{m.recordHelp}</p>
         </section>
       ))}
     </div>

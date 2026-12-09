@@ -267,7 +267,7 @@ async def test_supplier_from_another_tenant_is_not_usable(world: World) -> None:
     assert outsider  # silence unused
 
 
-async def test_permissions_viewer_reads_but_cannot_write_and_admin_sees_nothing(
+async def test_permissions_viewer_reads_but_cannot_write_and_admins_stay_tenant_scoped(
     world: World,
 ) -> None:
     inquiry = await rfq(world)
@@ -276,8 +276,10 @@ async def test_permissions_viewer_reads_but_cannot_write_and_admin_sees_nothing(
     assert (await world.client.get(QUO, headers=VIEWER)).status_code == 200
     assert (await post(world, body(world, inquiry, "Beta Metals"), VIEWER)).status_code == 403
     assert (await revise(world, quote_id, VIEWER)).status_code == 403
-    assert (await world.client.get(QUO, headers=ADMIN)).status_code == 403  # no quote.read
-    assert (await world.client.get(QUO, headers=OTHER_ADMIN)).status_code == 403
+    # an organization admin carries the operational quotation permissions by default ...
+    assert (await world.client.get(QUO, headers=ADMIN)).status_code == 200
+    # ... but another tenant's admin only ever sees that tenant's (empty) list
+    assert (await world.client.get(QUO, headers=OTHER_ADMIN)).json() == []
     assert (await world.client.get(QUO)).status_code in (401, 403)
     async with world.sm() as s:  # nothing changed
         assert (await s.execute(select(func.count()).select_from(QuoteRevision))).scalar_one() == 1

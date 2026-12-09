@@ -30,3 +30,8 @@ var/
 work/
 *.log
 .DS_Store
+
+# Local-only tooling and pre-change backups (kept on disk, never published)
+.clinerules/
+*.bak
+*.before-audit

@@ -28,6 +28,7 @@ class Flag(StrEnum):
     SUPPLIER_NOT_APPROVED = "supplier_not_approved"
     SUPPLIER_BLOCKED = "supplier_blocked"
     PAYMENT_TERMS_NOT_PROVIDED = "payment_terms_not_provided"
+    INCOTERMS_NOT_PROVIDED = "incoterms_not_provided"  # informational: who pays freight is unknown
     SUPERSEDED_REVISION = "superseded_revision"  # a newer revision exists than the one compared
     SINGLE_QUOTE_IN_CURRENCY = "single_quote_in_currency"
     # The quotation itemizes some RFQ lines but not all: its total is not comparable, so it gets
@@ -84,6 +85,21 @@ class SourceValues(_Out):
     quoted_on: date | None = None
     valid_until: date | None
     payment_terms: str | None
+    # The delivery rule the quotation itself names (EXW/FOB/CIF/DPU), canonicalised; None if it
+    # names none. It is never borrowed from the supplier record: that is a separate column.
+    incoterms: str | None = None
+
+
+class SupplierTerms(_Out):
+    """What this organization recorded about the supplier when it was onboarded.
+
+    Copied here so the matrix shows vetting next to the numbers; the score never reads it.
+    """
+
+    is_trusted: bool = False
+    credit_rating: str | None = None
+    payment_terms: str | None = None
+    incoterms: str | None = None
 
 
 class LinePrice(_Out):
@@ -105,6 +121,7 @@ class EntryResult(_Out):
     supplier_status: SupplierStatus
     quotation_reference: str | None = None
     source: SourceValues
+    supplier_terms: SupplierTerms = Field(default_factory=SupplierTerms)
     price_score: Decimal | None
     lead_time_score: Decimal | None
     weighted_score: Decimal | None

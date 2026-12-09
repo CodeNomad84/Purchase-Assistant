@@ -526,6 +526,10 @@ class ComparisonService:
                 payload=rev.payload,
                 quotation_reference=reference,
                 quoted_on=rev.quoted_on,
+                supplier_is_trusted=supplier.is_trusted,
+                supplier_credit_rating=supplier.credit_rating,
+                supplier_payment_terms=supplier.payment_terms,
+                supplier_incoterms=supplier.incoterms,
             )
             for quote_id, rev, supplier, newest_n, reference in rows
         ]

@@ -16,7 +16,7 @@ from collections import Counter
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
-from sqlalchemy import Select, and_, case, func, select, text
+from sqlalchemy import Select, and_, case, func, or_, select, text, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from procurement.api.deps import Principal
@@ -56,6 +56,7 @@ from procurement.services.search.identity import (
     CACHE_SCHEMA_VERSION,
     Identity,
     SearchInput,
+    SearchMode,
     build_identity,
     cache_key,
 )
@@ -68,11 +69,13 @@ from procurement.services.search.providers.base import (
     clip,
     keep_safe,
 )
+from procurement.services.search.providers.factory import FREE_SETUP_MESSAGE, SETUP_MESSAGE
 from procurement.services.search.urlsafety import host_of
 
 logger = logging.getLogger(__name__)
 
 CacheStatus = Literal["fetched", "refreshed", "hit_fresh", "failure_cooldown", "recent_refresh"]
+CONFIDENTIAL = "confidential.read_all"
 INTERNAL_LIMIT = 10
 QUOTE_LIMIT = 30
 RUN_HISTORY_LIMIT = 10
@@ -88,15 +91,91 @@ class SearchService:
         principal: Principal,
         settings: Settings,
         provider: SearchProvider,
+        free_provider: SearchProvider | None = None,
     ) -> None:
         self._s = session
         self._p = principal
         self._cfg = settings
+        self._paid = provider
+        self._free = free_provider
+        # The engine answering the current call; ``search``/``get``/``refresh`` set it first.
         self._provider = provider
         self._org = principal.organization_id
 
+    # --------------------------------------------------------------- engine selection
+    def _ready(self, provider: SearchProvider) -> bool:
+        """An unconfigured provider is reported, not replaced by demo data."""
+        return bool(getattr(provider, "configured", True))
+
+    def default_engine(self) -> SearchProvider:
+        """The engine used when a request does not name one.
+
+        A pinned ``SEARCH_DEFAULT_MODE`` wins, and so does an operator who explicitly asked for
+        demo data with ``SEARCH_PROVIDER=demo``. Otherwise "auto" prefers a live paid engine, falls
+        back to the keyless free engine, and only then to whatever else was built: fictional demo
+        data is never chosen ahead of a real live engine.
+        """
+        preference = self._cfg.search_default_mode
+        if preference == "free" and self._free is not None:
+            return self._free
+        if preference == "paid" or self._cfg.search_provider == "demo":
+            return self._paid
+        if self._live(self._paid):
+            return self._paid
+        if self._free is not None:
+            return self._free
+        return self._paid
+
+    def _live(self, provider: SearchProvider) -> bool:
+        """A provider that can answer with real web data (an unconfigured or demo one cannot)."""
+        return self._ready(provider) and not provider.is_demo
+
+    def _engine(self, mode: SearchMode | None) -> SearchProvider:
+        """An explicit mode wins; a mode this deployment cannot serve falls back to the default."""
+        if mode == "free" and self._free is not None:
+            return self._free
+        if mode == "paid":
+            return self._paid
+        return self.default_engine()
+
+    def _mode_of(self, provider: SearchProvider) -> SearchMode | None:
+        if self._free is not None and provider is self._free:
+            return "free"
+        if provider is self._paid:
+            return "paid"
+        return None
+
+    def _engine_named(self, name: str) -> SearchProvider:
+        """Reopen/refresh a stored run with the engine that produced it, never another one."""
+        for candidate in (self._free, self._paid):
+            if candidate is not None and candidate.name == name:
+                return candidate
+        return self.default_engine()
+
+    # --------------------------------------------------------------- confidentiality
+    def _provider_ready(self) -> bool:
+        return self._ready(self._provider)
+
+    def _may_read_private(self) -> bool:
+        return CONFIDENTIAL in self._p.permissions
+
+    def _visible_rows(self) -> Any:
+        """A confidential run is visible to whoever ran it and to the executive level only.
+
+        Applied to reopening, history and previous-run listings, so the id of a private run never
+        reveals its query, results or existence to another member.
+        """
+        if self._may_read_private():
+            return true()
+        return or_(
+            SearchCache.is_private.is_(False),
+            SearchCache.requested_by_user_id == self._p.user_id,
+        )
+
     # ------------------------------------------------------------------ public
     async def search(self, inp: SearchInput) -> SearchResponse:
+        # One engine answers this whole run (identity, cache key, results, availability).
+        self._provider = self._engine(inp.mode)
         identity = await self._identity(inp)
         internal = await self._internal(identity)
         quotes = await self._quotes([m.product.id for m in internal])
@@ -104,35 +183,51 @@ class SearchService:
         d_status: CacheStatus | None = None
         a_status: CacheStatus | None = None
         if inp.external:
-            await self._lock(cache_key(identity, self._provider.name, SearchKind.DISCOVERY))
-            discovery, d_status = await self._discover(identity, force=inp.refresh)
-            _, a_status = await self._availability(identity, discovery, force=inp.refresh)
-            self._s.add(
-                AuditLog(
-                    organization_id=self._org,
-                    actor_user_id=self._p.user_id,
-                    action="search.executed",
-                    entity_type="search",
-                    entity_id=discovery.id,
-                    details={
+            if not self._provider_ready():
+                self._s.add(
+                    AuditLog(
+                        organization_id=self._org,
+                        actor_user_id=self._p.user_id,
+                        action="search.unconfigured",
+                        entity_type="search",
+                        details={"provider": self._provider.name},
+                    )
+                )
+            else:
+                await self._lock(cache_key(identity, self._provider.name, SearchKind.DISCOVERY))
+                discovery, d_status = await self._discover(
+                    identity, force=inp.refresh, private=inp.is_private
+                )
+                _, a_status = await self._availability(
+                    identity, discovery, force=inp.refresh, private=inp.is_private
+                )
+                self._s.add(
+                    AuditLog(
+                        organization_id=self._org,
+                        actor_user_id=self._p.user_id,
+                        action="search.executed",
+                        entity_type="search",
+                        entity_id=discovery.id,
+                        details={
+                            "provider": self._provider.name,
+                            "mode": self._mode_of(self._provider),
+                            "demo": self._provider.is_demo,
+                            "cache_status": d_status,
+                            "availability_cache_status": a_status,
+                            "status": discovery.status.value,
+                            "forced": inp.refresh,
+                        },
+                    )
+                )
+                logger.info(
+                    "search executed",
+                    extra={
                         "provider": self._provider.name,
-                        "demo": self._provider.is_demo,
                         "cache_status": d_status,
-                        "availability_cache_status": a_status,
                         "status": discovery.status.value,
                         "forced": inp.refresh,
                     },
                 )
-            )
-            logger.info(
-                "search executed",
-                extra={
-                    "provider": self._provider.name,
-                    "cache_status": d_status,
-                    "status": discovery.status.value,
-                    "forced": inp.refresh,
-                },
-            )
         await self._s.commit()
         return await self._response(
             identity, internal, quotes, discovery, d_status, a_status, requested=inp.external
@@ -141,6 +236,9 @@ class SearchService:
     async def refresh(self, search_id: uuid.UUID) -> SearchResponse:
         row = await self._get_row(search_id)
         identity = Identity.from_parameters(row.query, row.normalized_query, row.parameters)
+        # Refresh asks the same engine that produced the stored run: a free result is never
+        # quietly replaced by a paid one (or the reverse) under the same search id.
+        provider = self._engine_named(row.provider)
         inp = SearchInput(
             query=identity.query,
             product_code=identity.product_code,
@@ -151,12 +249,17 @@ class SearchService:
             currency=identity.currency,
             product_id=identity.product_id,
             refresh=True,
+            is_private=row.is_private,
+            mode=self._mode_of(provider),
         )
         return await self.search(inp)
 
     async def get(self, search_id: uuid.UUID) -> SearchResponse:
         """Reopen a stored search. Read-only: no provider call is ever made here."""
         row = await self._get_row(search_id)
+        # The stored run's own engine, so its availability evidence is matched to it and not to
+        # whichever engine this deployment would default to today.
+        self._provider = self._engine_named(row.provider)
         identity = Identity.from_parameters(row.query, row.normalized_query, row.parameters)
         internal = await self._internal(identity)
         quotes = await self._quotes([m.product.id for m in internal])
@@ -167,7 +270,9 @@ class SearchService:
     async def history(self, q: str | None) -> list[SearchHistoryItem]:
         now = utcnow()
         stmt: Select[Any] = select(SearchCache).where(
-            SearchCache.organization_id == self._org, SearchCache.kind == SearchKind.DISCOVERY
+            SearchCache.organization_id == self._org,
+            SearchCache.kind == SearchKind.DISCOVERY,
+            self._visible_rows(),
         )
         if q:
             like = f"%{q.replace(chr(92), chr(92) * 2).replace('%', chr(92) + '%')}%"
@@ -190,6 +295,7 @@ class SearchService:
                     select(SearchCache.cache_key).where(
                         SearchCache.organization_id == self._org,
                         SearchCache.kind == SearchKind.DISCOVERY,
+                        self._visible_rows(),
                     )
                 )
             ).all()
@@ -201,6 +307,7 @@ class SearchService:
                 normalized_query=r.normalized_query,
                 provider=r.provider,
                 is_demo=r.is_demo,
+                is_private=r.is_private,
                 status=r.status.value,
                 retrieved_at=r.retrieved_at,
                 refresh_after=r.refresh_after,
@@ -349,6 +456,8 @@ class SearchService:
         )
 
     async def _latest(self, key: str, kind: SearchKind) -> SearchCache | None:
+        # Visibility applies to cache reuse too: another member's confidential run must never be
+        # served as a cache hit, so it is filtered out here exactly like on the read paths.
         return (
             await self._s.execute(
                 select(SearchCache)
@@ -356,6 +465,7 @@ class SearchService:
                     SearchCache.organization_id == self._org,
                     SearchCache.cache_key == key,
                     SearchCache.kind == kind,
+                    self._visible_rows(),
                 )
                 .order_by(SearchCache.retrieved_at.desc(), SearchCache.created_at.desc())
                 .limit(1)
@@ -367,7 +477,7 @@ class SearchService:
         return age < self._cfg.search_min_refresh_interval_seconds
 
     async def _discover(
-        self, identity: Identity, *, force: bool
+        self, identity: Identity, *, force: bool, private: bool = False
     ) -> tuple[SearchCache, CacheStatus]:
         provider = self._provider
         key = cache_key(identity, provider.name, SearchKind.DISCOVERY)
@@ -435,6 +545,7 @@ class SearchService:
             parameters=identity.as_parameters(),
             provider=provider.name,
             is_demo=provider.is_demo,
+            is_private=private,
             status=SearchStatus.FAILED if failed else SearchStatus.COMPLETED,
             retrieved_at=now,
             refresh_after=now + timedelta(seconds=ttl),
@@ -494,7 +605,7 @@ class SearchService:
         return {c.source_url: c for c in rows if c.source_url}
 
     async def _availability(
-        self, identity: Identity, discovery: SearchCache, *, force: bool
+        self, identity: Identity, discovery: SearchCache, *, force: bool, private: bool = False
     ) -> tuple[SearchCache | None, CacheStatus | None]:
         provider = self._provider
         if not provider.supports_availability or discovery.status is not SearchStatus.COMPLETED:
@@ -554,6 +665,7 @@ class SearchService:
             parameters=identity.as_parameters(),
             provider=provider.name,
             is_demo=provider.is_demo,
+            is_private=private,
             status=SearchStatus.FAILED if failed else SearchStatus.COMPLETED,
             retrieved_at=now,
             refresh_after=now + timedelta(seconds=ttl),
@@ -604,6 +716,7 @@ class SearchService:
                     SearchCache.organization_id == self._org,
                     SearchCache.id == search_id,
                     SearchCache.kind == SearchKind.DISCOVERY,
+                    self._visible_rows(),
                 )
             )
         ).scalar_one_or_none()
@@ -632,6 +745,7 @@ class SearchService:
             kind=row.kind.value,
             provider=row.provider,
             is_demo=row.is_demo,
+            is_private=row.is_private,
             status=row.status.value,
             cache_status=status,
             retrieved_at=row.retrieved_at,
@@ -686,8 +800,25 @@ class SearchService:
                     )
                 )
             previous = await self._previous_runs(discovery)
+            # A supplier already on file and marked trusted outranks a stranger with a better rank:
+            # vetting beats a search-engine position, and the order is otherwise unchanged.
+            candidates.sort(
+                key=lambda c: 0 if (c.known_supplier and c.known_supplier.is_trusted) else 1
+            )
         if provider.is_demo:
             notice = "DEMO DATA: fictional sample suppliers and prices. This is not live research."
+        elif not self._provider_ready():
+            notice = FREE_SETUP_MESSAGE if requested else SETUP_MESSAGE
+        elif self._mode_of(provider) == "free" and provider.name == "ai-web":
+            notice = (
+                "Suggested by AI from the configured AI endpoint, not a verified search result: no "
+                "price, MOQ or stock is claimed. Open each site and confirm before quoting."
+            )
+        elif self._mode_of(provider) == "free":
+            notice = (
+                "Live results from the free engine (no API key). Links and snippets only: a price "
+                "or stock claim in a snippet is unverified."
+            )
         else:
             notice = f"Live results from {provider.name}. A listing is not proof of price or stock."
         if not requested:
@@ -713,6 +844,7 @@ class SearchService:
             historical_quotes=quotes,
             external=ExternalOut(
                 mode="demo" if (discovery.is_demo if discovery else provider.is_demo) else "live",
+                search_mode=self._mode_of(provider) or "paid",
                 provider=discovery.provider if discovery else provider.name,
                 requested=requested,
                 notice=notice,
@@ -756,13 +888,21 @@ class SearchService:
             view, provider_checks_availability=availability_supported, now=now
         )
         supplier = known.get(normalize_name(r.supplier_name)) if r.supplier_name else None
+        verification = candidate_verification(r.raw)
+        confidence = candidate_confidence(r.raw)
         notes: list[str] = []
+        if verification == "ai_suggested":
+            notes.append(
+                "Suggested by AI, not a verified search result: open the site before relying on it"
+            )
         if is_demo:
             notes.append("Demo data: fictional listing")
         if r.supplier_name is None:
             notes.append("Supplier identity not verified (source site only)")
         elif supplier is None:
             notes.append("Not a known supplier; unverified")
+        elif supplier.is_trusted:
+            notes.append("Trusted supplier on file")
         if r.reported_price is None:
             notes.append("Price not reported by the source")
         if r.moq is None:
@@ -789,8 +929,16 @@ class SearchService:
                 valid_until=check.valid_until if check else None,
                 is_demo=bool(check.is_demo) if check else is_demo,
             ),
+            verification=verification,
+            confidence=confidence,
             known_supplier=KnownSupplierOut(
-                id=supplier.id, name=supplier.name, status=supplier.status.value
+                id=supplier.id,
+                name=supplier.name,
+                status=supplier.status.value,
+                is_trusted=supplier.is_trusted,
+                credit_rating=supplier.credit_rating,
+                payment_terms=supplier.payment_terms,
+                incoterms=supplier.incoterms,
             )
             if supplier
             else None,
@@ -807,6 +955,7 @@ class SearchService:
                         SearchCache.cache_key == current.cache_key,
                         SearchCache.kind == SearchKind.DISCOVERY,
                         SearchCache.id != current.id,
+                        self._visible_rows(),
                     )
                     .order_by(SearchCache.retrieved_at.desc())
                     .limit(RUN_HISTORY_LIMIT)
@@ -827,6 +976,34 @@ class SearchService:
             )
             for r in rows
         ]
+
+
+def candidate_verification(raw: Any) -> Literal["provider_listing", "ai_suggested"]:
+    """How much the source stands behind a candidate.
+
+    ``ai_suggested`` says a language model produced the link and nothing opened the site. Anything
+    else - including a provider that reports nothing at all - is a listing a search engine returned.
+    Only the exact label flips it: a stray value in ``raw`` must never downgrade a real listing, and
+    must never promote a model answer to ``provider_listing`` either.
+    """
+    if isinstance(raw, dict) and raw.get("verification") == "ai_suggested":
+        return "ai_suggested"
+    return "provider_listing"
+
+
+def candidate_confidence(raw: Any) -> Literal["high", "medium", "low"] | None:
+    """The model's self-reported confidence.
+
+    ``None`` when it is absent, or when it is not one of the three words the contract allows.
+    """
+    value = raw.get("confidence") if isinstance(raw, dict) else None
+    if value == "high":
+        return "high"
+    if value == "medium":
+        return "medium"
+    if value == "low":
+        return "low"
+    return None
 
 
 def _like(value: str) -> str:

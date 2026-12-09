@@ -371,12 +371,13 @@ const status = (page) => page.getByTestId("rfq-status").first().getAttribute("da
     });
     await v.ctx.close();
     const a = await open("admin@demo.example", "/");
-    await check("12. the organization admin (no request permissions) has no Requests entry and is refused", async () => {
+    await check("12. the organization admin carries the request permissions: nav entry and list open", async () => {
       await a.page.getByRole("navigation").first().waitFor({ timeout: 25000 });
       const nav = await a.page.getByRole("navigation").first().innerText();
       await a.page.goto(WEB + "/rfqs");
-      await alertOf(a.page).waitFor({ timeout: 15000 });
-      return !/Requests/.test(nav);
+      await a.page.getByTestId("rfq-list").waitFor({ timeout: 20000 });
+      const rows = await a.page.getByTestId("rfq-list").locator("tbody tr").count();
+      return (/Requests/.test(nav) && rows > 0) || `${nav} rows=${rows}`;
     });
     await a.ctx.close();
     const o = await open("admin@other.example", "/rfqs");

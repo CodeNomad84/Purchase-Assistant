@@ -66,6 +66,17 @@ docker run --rm caddy:2-alpine caddy hash-password --plaintext 'a-new-demo-passw
 Dex accepts the same bcrypt output. If you change the Dex password hashes, log out of Dex or use a
 private browser window (an existing Dex session survives a restart).
 
+Optional feature switches in the same file:
+
+- `SESSION_TTL_HOURS` (default `24`) and `SESSION_ABSOLUTE_HOURS` (default `168`) control the
+  sliding idle session and its ceiling; the idle window may not exceed the ceiling.
+- Passkeys work automatically on the HTTPS staging host. Set `WEBAUTHN_RP_ID` only when the
+  relying-party ID must be a parent domain, and optionally `WEBAUTHN_RP_NAME`.
+- `TAVILY_API_KEY` / `SERPER_API_KEY` enable external supplier search (`auto` prefers Tavily).
+  Without either key staging shows a setup notice and never substitutes demo data.
+- `AI_KEY_ENCRYPTION_KEY` (a Fernet key) enables organization BYOK keys; empty keeps BYOK writes
+  disabled with `CAPABILITY_DISABLED`. Keep it stable once keys have been stored.
+
 ## 3. Start and seed
 
 ```bash
@@ -80,8 +91,12 @@ example hashes use `DemoStaging2026`):
 
 | Login | Role |
 | --- | --- |
-| `admin@demo.example` | Organization Admin (members, roles, settings) |
+| `admin@demo.example` | Organization Admin (members, roles, settings, plus every operational permission; no approval decision and no customer-quotation send) |
 | `sales@demo.example` | Sales Manager (customers and customer quotations, including send) |
+
+Re-running the seed (`./scripts/staging-seed.sh`) is also how an existing environment picks up
+changes to the predefined role templates: the seed re-syncs them and only ever *adds* permissions,
+so no role loses access.
 
 The existing local demo users (`maria.keller@`, `omar.haddad@`, `lena.novak@`) are seeded too, but
 Dex only knows the two accounts above. Add more `staticPasswords` entries in
@@ -122,6 +137,16 @@ dc() { docker compose --project-name procurement-staging --env-file .env.staging
   ```
 - Restore: `dc exec -T postgres sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB"' < staging-backup.sql`
 - Stop (keeps data and certificates): `dc down`
+- **Rotating `POSTGRES_PASSWORD` in `.env.staging`**: the `pgdata` volume keeps the password the
+  database was initialised with, so change it in the database too, then restart the API:
+  ```bash
+  dc exec -T postgres psql -U "$(grep '^POSTGRES_USER=' .env.staging | cut -d= -f2)" \
+    -d "$(grep '^POSTGRES_DB=' .env.staging | cut -d= -f2)" \
+    -c "ALTER USER <user> WITH PASSWORD '<new value>'"
+  dc up -d api frontend
+  ```
+  Without the `ALTER USER` the recreated `api` fails its healthcheck with
+  `password authentication failed`.
 - Full teardown (**deletes database, uploads and ACME state**): `dc down -v`
 
 ## Reset the demo data

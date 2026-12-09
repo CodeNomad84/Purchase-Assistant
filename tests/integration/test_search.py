@@ -30,6 +30,7 @@ from procurement.services.search.providers.base import (
     ProviderQuery,
 )
 from procurement.services.search.providers.demo import DemoProvider
+from procurement.services.search.providers.factory import UnconfiguredProvider
 
 MANAGER = {"X-Dev-User": "maria.keller@demo.example"}
 BUYER = {"X-Dev-User": "omar.haddad@demo.example"}
@@ -354,6 +355,28 @@ async def test_live_provider_failure_is_never_papered_over_with_demo_data(make_c
     assert "DEMO" not in ext["notice"].upper()
 
 
+async def test_unconfigured_search_shows_a_setup_notice_and_audits(
+    make_client: Any, sessionmaker: async_sessionmaker[AsyncSession]
+) -> None:
+    body = (await search(make_client(UnconfiguredProvider()))).json()
+    ext = body["external"]
+    assert ext["requested"] is True and ext["provider"] == "unconfigured"
+    assert ext["mode"] == "live" and ext["candidates"] == []
+    assert "not set up" in ext["notice"] and "DEMO" not in ext["notice"].upper()
+    assert body["search_id"] is None
+    async with sessionmaker() as s:
+        actions = (
+            (
+                await s.execute(
+                    select(AuditLog.action).where(AuditLog.action == "search.unconfigured")
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert actions == ["search.unconfigured"]
+
+
 async def test_unsafe_urls_from_a_provider_are_dropped_and_reported(make_client: Any) -> None:
     provider = FakeProvider()
     provider.listings = [
@@ -508,6 +531,12 @@ async def test_known_supplier_name_is_recognised_but_status_is_the_catalogs(
         c["known_supplier"]["status"] == "approved"
         and c["known_supplier"]["name"] == "Brandt Fasteners GmbH"
     )
+    # The record travels whole: standing, credit rating and the terms on file. None of it is read
+    # from the listing, and none of it comes from an AI suggestion.
+    assert c["known_supplier"]["is_trusted"] is True
+    assert c["known_supplier"]["credit_rating"] == "A+"
+    assert c["known_supplier"]["payment_terms"] == "Net 30"
+    assert c["known_supplier"]["incoterms"] == "FOB"
     provider.listings = [Listing("https://y.example/p", supplier_name="Brand Fasteners GmbH")]
     near_miss = (await search(make_client(provider), query="other")).json()
     [d] = near_miss["external"]["candidates"]

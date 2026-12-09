@@ -15,6 +15,7 @@ import { useUser } from "@/lib/user";
 import { Alert, errorText } from "@/components/ui";
 import { SalesRequestStatusBadge, CustomerQuoteStatusBadge } from "@/components/SalesStatusBadge";
 import { CustomerQuoteForm } from "@/components/CustomerQuoteForm";
+import { RequestItemsSection } from "@/components/RequestItemsSection";
 
 const input = "mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1.5";
 
@@ -35,6 +36,7 @@ function EditRequestForm({
   const [title, setTitle] = useState(request.title ?? "");
   const [description, setDescription] = useState(request.description ?? "");
   const [currency, setCurrency] = useState(request.currency ?? "");
+  const [isPrivate, setIsPrivate] = useState(request.is_private);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -49,6 +51,7 @@ function EditRequestForm({
           title: title.trim() || null,
           description: description.trim() || null,
           currency: currency.trim() ? currency.trim().toUpperCase() : null,
+          is_private: isPrivate,
           expected_version: request.version,
         },
         email,
@@ -95,6 +98,18 @@ function EditRequestForm({
           dir="ltr"
           onChange={(e) => setCurrency(e.target.value.toUpperCase())}
         />
+      </label>
+      <label className="flex items-start gap-2 text-sm">
+        <input
+          type="checkbox"
+          className="mt-1"
+          checked={isPrivate}
+          onChange={(e) => setIsPrivate(e.target.checked)}
+        />
+        <span>
+          {d.privateToggle}
+          <span className="mt-0.5 block text-xs text-slate-600">{d.privateHint}</span>
+        </span>
       </label>
       <div className="flex items-center gap-3">
         <button
@@ -187,6 +202,15 @@ export default function SalesRequestDetailPage() {
           {d.version} {num(request.version)} · {d.created}:{" "}
           {formatDate(request.created_at, { ...dateOptions, withTime: true })}
         </p>
+        {request.is_private && (
+          <p
+            role="note"
+            data-testid="sales-request-private"
+            className="mt-2 inline-block rounded border border-amber-300 bg-amber-50 px-2 py-1 text-xs text-amber-900"
+          >
+            {d.privateBadge}
+          </p>
+        )}
         <p className="mt-1 text-sm text-slate-600" data-testid="sales-request-status-help">
           {m.statusHelp[request.status] ?? ""}
         </p>
@@ -288,6 +312,13 @@ export default function SalesRequestDetailPage() {
           <p className="mt-1 whitespace-pre-wrap text-sm">{request.description}</p>
         </section>
       )}
+
+      <RequestItemsSection
+        requestId={request.id}
+        email={email}
+        canUpload={canManage && request.status === "draft"}
+        numberFormat={numberFormat}
+      />
 
       <section aria-labelledby="quotes-h" className="space-y-3">
         <h2 id="quotes-h" className="text-lg font-semibold">

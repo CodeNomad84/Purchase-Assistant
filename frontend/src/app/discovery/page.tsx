@@ -51,6 +51,7 @@ function Discovery() {
   const readOnlySearch = permissionsReady && !canRun;
 
   const [form, setForm] = useState<Form>(EMPTY);
+  const [engine, setEngine] = useState<"" | "free" | "paid">("");
   const [productId, setProductId] = useState<string | null>(null);
   const [productName, setProductName] = useState<string | null>(null);
   const [result, setResult] = useState<SearchResponse | null>(null);
@@ -101,6 +102,9 @@ function Discovery() {
       if (v.trim()) (b as Record<string, string>)[k] = v.trim();
     }
     if (productId) b.product_id = productId;
+    // Automatic (no mode) lets the server prefer the paid provider when it is configured and fall
+    // back to the keyless free one - never the other way around.
+    if (engine) b.mode = engine;
     return b;
   }
 
@@ -185,6 +189,26 @@ function Discovery() {
           {field("specification", m.discovery.spec, { maxLength: 300 })}
           {field("region", m.discovery.region, { maxLength: 2, dir: "ltr" })}
           {field("currency", m.discovery.currency, { maxLength: 3, dir: "ltr" })}
+        </div>
+        <div className="flex flex-wrap items-end gap-3">
+          <label className="text-sm">
+            <span className="block text-slate-600">{m.discovery.engine}</span>
+            <select
+              aria-label={m.discovery.engine}
+              className="mt-1 rounded border border-slate-300 bg-white px-3 py-2"
+              value={engine}
+              onChange={(e) =>
+                setEngine(
+                  e.target.value === "free" || e.target.value === "paid" ? e.target.value : "",
+                )
+              }
+            >
+              <option value="">{m.discovery.engineModes.auto}</option>
+              <option value="free">{m.discovery.engineModes.free}</option>
+              <option value="paid">{m.discovery.engineModes.paid}</option>
+            </select>
+          </label>
+          <p className="max-w-md text-xs text-slate-600">{m.discovery.engineHint}</p>
         </div>
         <button type="submit" disabled={busy !== null || !canRun} className="rounded bg-blue-700 px-4 py-2 text-sm font-medium text-white disabled:opacity-50">
           {m.discovery.search}
@@ -297,10 +321,22 @@ function Results({ r, onUse, onRefresh, busy, canRun }: { r: SearchResponse; onU
         <div className="flex flex-wrap items-center gap-3">
           <h2 id="external" className="text-lg font-semibold">{m.discovery.external}</h2>
           {ext.requested && <Badge tone={ext.mode === "demo" ? "amber" : "blue"}>{ext.mode === "demo" ? m.discovery.demoBadge : m.discovery.liveBadge}</Badge>}
+          {ext.requested && (
+            <span data-testid="search-mode" data-mode={ext.search_mode}>
+              <Badge tone={ext.search_mode === "free" ? "slate" : "blue"}>
+                {ext.search_mode === "free" ? m.discovery.engineFree : m.discovery.enginePaid}
+              </Badge>
+            </span>
+          )}
         </div>
         <p role="note" className={`rounded border p-3 text-sm ${ext.mode === "demo" && ext.requested ? "border-amber-300 bg-amber-50 text-amber-900" : "border-slate-200 bg-white"}`}>
           {ext.notice}
         </p>
+        {ext.candidates.some((c) => c.verification === "ai_suggested") && (
+          <p role="note" className="rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+            {m.discovery.verificationHint}
+          </p>
+        )}
 
         {ext.discovery && (
           <div className="rounded-lg border border-slate-200 bg-white p-4 text-sm">
@@ -349,6 +385,38 @@ function Results({ r, onUse, onRefresh, busy, canRun }: { r: SearchResponse; onU
                       <div className="mt-1 text-xs">
                         {c.supplier_name ?? m.discovery.unverifiedSource}
                         {c.known_supplier && <> <Badge tone={c.known_supplier.status === "approved" ? "green" : "slate"}>{m.discovery.knownSupplier}: {m.discovery.supplierStatuses[c.known_supplier.status] ?? c.known_supplier.status.replaceAll("_", " ")}</Badge></>}
+                        {c.known_supplier?.is_trusted && (
+                          <> <Badge tone="green">{m.discovery.trustedSupplier}</Badge></>
+                        )}
+                        {c.known_supplier?.credit_rating && (
+                          <span className="text-slate-600">
+                            {" "}
+                            {m.discovery.supplierCreditRating}: {c.known_supplier.credit_rating}
+                          </span>
+                        )}
+                        {c.known_supplier?.payment_terms && (
+                          <span className="text-slate-600">
+                            {" "}
+                            {m.discovery.supplierPaymentTerms}: {c.known_supplier.payment_terms}
+                          </span>
+                        )}
+                        {c.known_supplier?.incoterms && (
+                          <span className="text-slate-600">
+                            {" "}
+                            {m.discovery.supplierIncoterms}: {c.known_supplier.incoterms}
+                          </span>
+                        )}
+                      </div>
+                      {/* A model's suggestion is never shown like a result page: nobody opened the site. */}
+                      <div className="mt-1 flex flex-wrap items-center gap-1" data-testid={`verification-${c.result_id}`} data-verification={c.verification}>
+                        <Badge tone={c.verification === "ai_suggested" ? "amber" : "slate"}>
+                          {m.discovery.verification[c.verification]}
+                        </Badge>
+                        {c.confidence && (
+                          <span className="text-xs text-slate-600">
+                            {m.discovery.confidence}: {m.discovery.confidenceLevels[c.confidence] ?? c.confidence}
+                          </span>
+                        )}
                       </div>
                     </td>
                     <td className="px-3 py-2 tabular-nums">{c.reported_price ? `${amount(c.reported_price)} ${currencyLabel(c.currency, m)}` : <span className="text-slate-500">{m.discovery.notReported}</span>}</td>

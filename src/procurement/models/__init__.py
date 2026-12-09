@@ -1,6 +1,13 @@
 """ORM models. Importing this package registers every table on ``Base.metadata``."""
 
-from procurement.models.auth import AuthLoginAttempt, AuthSession, PasswordResetToken
+from procurement.models.ai import AiUsageLog
+from procurement.models.auth import (
+    AuthLoginAttempt,
+    AuthSession,
+    PasswordResetToken,
+    WebAuthnChallenge,
+    WebAuthnCredential,
+)
 from procurement.models.catalog import (
     ExtractionRun,
     Inquiry,
@@ -31,7 +38,14 @@ from procurement.models.legacy import LegacyImportRecord, SupplierReviewCandidat
 from procurement.models.platform import AuditLog, OutboxEvent, PlatformAuditEvent
 from procurement.models.product import HistoricalQuote, Product, ProductAlias, SupplierProduct
 from procurement.models.review import ImportJob, InquiryApproval
-from procurement.models.sales import Customer, CustomerQuote, CustomerQuoteRevision, SalesRequest
+from procurement.models.sales import (
+    Customer,
+    CustomerQuote,
+    CustomerQuoteRevision,
+    SalesRequest,
+    SalesRequestItem,
+    SalesRequestItemCandidate,
+)
 from procurement.models.search import AvailabilityCheck, SearchCache, SearchCacheResult
 from procurement.models.workflow import (
     ApprovalPolicy,
@@ -43,6 +57,7 @@ from procurement.models.workflow import (
 )
 
 __all__ = [
+    "AiUsageLog",
     "Approval",
     "ApprovalPolicy",
     "ApprovalRequest",
@@ -80,6 +95,8 @@ __all__ = [
     "Role",
     "RolePermission",
     "SalesRequest",
+    "SalesRequestItem",
+    "SalesRequestItemCandidate",
     "SearchCache",
     "SearchCacheResult",
     "SourceDocument",
@@ -90,4 +107,6 @@ __all__ = [
     "SupplierReviewCandidate",
     "User",
     "UserRoleAssignment",
+    "WebAuthnChallenge",
+    "WebAuthnCredential",
 ]

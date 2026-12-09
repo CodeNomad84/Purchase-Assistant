@@ -1,6 +1,7 @@
 """Upload safety: private storage, size/type/content checks, scanner hook, CSV sniffing."""
 
 import hashlib
+import logging
 import re
 import uuid
 import zipfile
@@ -13,11 +14,25 @@ from procurement.core.config import Settings
 from procurement.core.errors import AppError, ErrorCode
 from procurement.legacy.models import FileKind, ParseOptions
 
-ALLOWED_SUFFIXES: Final = {".csv": FileKind.CSV, ".xlsx": FileKind.XLSX, ".pdf": FileKind.PDF}
+logger = logging.getLogger(__name__)
+
+ALLOWED_SUFFIXES: Final = {
+    ".csv": FileKind.CSV,
+    ".xlsx": FileKind.XLSX,
+    ".xls": FileKind.XLS,
+    ".docx": FileKind.DOCX,
+    ".pdf": FileKind.PDF,
+    ".png": FileKind.IMAGE,
+    ".jpg": FileKind.IMAGE,
+    ".jpeg": FileKind.IMAGE,
+}
 MEDIA_TYPES: Final = {
     FileKind.CSV: "text/csv",
     FileKind.XLSX: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    FileKind.XLS: "application/vnd.ms-excel",
+    FileKind.DOCX: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     FileKind.PDF: "application/pdf",
+    FileKind.IMAGE: "image/*",
 }
 ENCODINGS: Final = ("utf-8-sig", "utf-16", "cp1252", "latin-1")
 DELIMITERS: Final = (",", ";", "\t", "|")
@@ -41,7 +56,8 @@ def kind_for(filename: str) -> FileKind:
     if kind is None:
         raise AppError(
             ErrorCode.UNSUPPORTED_FILE_TYPE,
-            f"Unsupported file type '{suffix or 'none'}'. Upload CSV, XLSX or PDF.",
+            f"Unsupported file type '{suffix or 'none'}'. Upload PDF, XLSX, XLS, CSV, DOCX, "
+            "PNG or JPEG.",
         )
     return kind
 
@@ -146,6 +162,11 @@ def _suspicious_entry(info: zipfile.ZipInfo) -> bool:
     )
 
 
+OLE2_MAGIC: Final = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+PNG_MAGIC: Final = b"\x89PNG\r\n\x1a\n"
+JPEG_MAGIC: Final = b"\xff\xd8\xff"
+
+
 def validate_signature(path: Path, kind: FileKind) -> None:
     """Reject files whose content does not match their extension; bound archive expansion."""
     with path.open("rb") as handle:
@@ -157,13 +178,22 @@ def validate_signature(path: Path, kind: FileKind) -> None:
     if kind is FileKind.PDF:
         if not head.startswith(b"%PDF-"):
             raise mismatch
-    elif kind is FileKind.XLSX:
+    elif kind is FileKind.IMAGE:
+        if not head.startswith((PNG_MAGIC, JPEG_MAGIC)):
+            raise mismatch
+    elif kind is FileKind.XLS:
+        # .xlsx renamed to .xls (and vice versa) is a common, confusing mistake: reject the OOXML
+        # zip here so the reader is never handed a format it cannot open.
+        if not head.startswith(OLE2_MAGIC):
+            raise mismatch
+    elif kind in (FileKind.XLSX, FileKind.DOCX):
+        required = "xl/workbook.xml" if kind is FileKind.XLSX else "word/document.xml"
         if not head.startswith(b"PK\x03\x04") or not zipfile.is_zipfile(path):
             raise mismatch
         with zipfile.ZipFile(path) as archive:
             infos = archive.infolist()
             names = {i.filename for i in infos}
-            if "[Content_Types].xml" not in names or "xl/workbook.xml" not in names:
+            if "[Content_Types].xml" not in names or required not in names:
                 raise mismatch
             if (
                 len(infos) > MAX_ZIP_ENTRIES
@@ -172,16 +202,17 @@ def validate_signature(path: Path, kind: FileKind) -> None:
             ):
                 raise AppError(
                     ErrorCode.FILE_CONTENT_MISMATCH,
-                    "The workbook expands to an unsafe size and was rejected.",
+                    "The file expands to an unsafe size and was rejected.",
                 )
     else:  # CSV: text only. UTF-16 BOMs are legitimate; otherwise NUL bytes mean binary.
         if head.startswith((b"\xff\xfe", b"\xfe\xff")):
             return
-        if b"\x00" in head or head.startswith((b"%PDF-", b"PK\x03\x04")):
+        if b"\x00" in head or head.startswith((b"%PDF-", b"PK\x03\x04", OLE2_MAGIC, PNG_MAGIC)):
             raise mismatch
 
 
-ScanStatus = Literal["clean", "not_configured"]
+
+ScanStatus = Literal["clean", "not_configured", "skipped"]
 
 
 class MalwareScanner(Protocol):
@@ -203,7 +234,27 @@ class NotConfiguredScanner:
         return "not_configured"
 
 
+class DisabledScanner:
+    """Operator kill switch (``MALWARE_SCAN_ENABLED=false``): uploads are accepted without a
+    malware verdict and every skipped scan is logged for the audit trail. Extension, size,
+    content and archive checks still run in ``LocalFileStorage.save`` - this only waives the
+    verdict, never the file policy."""
+
+    name = "disabled"
+
+    async def scan(self, path: Path) -> ScanStatus:
+        # Structured warning: the JSON formatter emits the message as ``event``. No file name or
+        # content is logged - only the size, which is enough to correlate with the upload audit.
+        logger.warning(
+            "malware_scan_skipped",
+            extra={"scanner": self.name, "size_bytes": path.stat().st_size},
+        )
+        return "skipped"
+
+
 def build_scanner(settings: Settings) -> MalwareScanner:
+    if not settings.malware_scan_enabled:
+        return DisabledScanner()
     if settings.clamd_address:
         from procurement.services.imports.clamd import ClamdScanner
 

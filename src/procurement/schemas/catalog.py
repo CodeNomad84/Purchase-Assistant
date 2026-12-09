@@ -1,7 +1,9 @@
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Annotated, Any, Literal
+
+from pydantic import StringConstraints
 
 from procurement.models.enums import (
     CandidateStatus,
@@ -22,20 +24,42 @@ from procurement.schemas.common import (
     TimestampedOutput,
 )
 
+# The commercial vocabulary a buyer records. Kept as plain literals (not a DB enum) so it evolves
+# with a migration, and mirrored by a CHECK constraint on ``suppliers``.
+CREDIT_RATINGS: tuple[str, ...] = ("A+", "A", "B", "C")
+INCOTERMS: tuple[str, ...] = ("EXW", "FOB", "CIF", "DPU")
+CreditRating = Literal["A+", "A", "B", "C"]
+Incoterms = Literal["EXW", "FOB", "CIF", "DPU"]
+PaymentTermsText = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
+]
+
 
 class SupplierCreate(InputModel):
-    """No ``status``: new suppliers are always PENDING_REVIEW; approval is a separate workflow."""
+    """No ``status``: new suppliers are always PENDING_REVIEW; approval is a separate workflow.
+
+    Standing and terms are optional and recorded by the buyer - nothing here can be set from a
+    search result or a model suggestion.
+    """
 
     name: NonBlank
     email: str | None = None
     country_code: str | None = None
     tax_id: str | None = None
+    is_trusted: bool = False
+    credit_rating: CreditRating | None = None
+    payment_terms: PaymentTermsText | None = None
+    incoterms: Incoterms | None = None
 
 
 class SupplierRead(TimestampedOutput):
     name: str
     normalized_name: str
     status: SupplierStatus
+    is_trusted: bool = False
+    credit_rating: str | None = None
+    payment_terms: str | None = None
+    incoterms: str | None = None
 
 
 class InquiryCreate(InputModel):

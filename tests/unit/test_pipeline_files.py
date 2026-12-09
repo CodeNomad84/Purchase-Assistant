@@ -42,7 +42,7 @@ def test_manifest_hashes_classifies_and_flags_duplicates(tmp_path: Path) -> None
     assert dup.duplicate_of == "a_lines.csv"
     assert by_path["notes.docx"].kind is FileKind.UNSUPPORTED
     assert by_path["notes.docx"].status is FileStatus.UNSUPPORTED  # listed, not ignored
-    assert by_path["b.xlsx"].parser_version == "1.0.0"
+    assert by_path["b.xlsx"].parser_version == "1.1.0"  # header detection bumped the reader
 
 
 def test_extract_records_status_and_is_rerunnable(tmp_path: Path) -> None:

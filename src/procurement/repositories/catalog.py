@@ -20,6 +20,10 @@ class SupplierRepository(TenantRepository):
             email=data.email,
             country_code=data.country_code,
             tax_id=data.tax_id,
+            is_trusted=data.is_trusted,
+            credit_rating=data.credit_rating,
+            payment_terms=data.payment_terms,
+            incoterms=data.incoterms,
         )
         self._session.add(supplier)
         await self._session.flush()

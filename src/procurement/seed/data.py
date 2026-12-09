@@ -206,16 +206,79 @@ class S:
     country: str
     status: str  # SupplierStatus value
     domain: str
+    # What the buyer recorded about this supplier. Demo values, like everything else here: the two
+    # approved European distributors are the vetted ones, the rest are not (yet) trusted.
+    trusted: bool = False
+    credit_rating: str | None = None
+    payment_terms: str | None = None
+    incoterms: str | None = None
 
 
 SUPPLIERS = [
-    S("brandt", "Brandt Fasteners GmbH", "DE", "approved", "brandt-fasteners.example"),
-    S("voltaris", "Voltaris Electric Distribution", "NL", "approved", "voltaris-dist.example"),
-    S("halden", "Halden Safety Supply Ltd", "GB", "approved", "halden-safety.example"),
-    S("corvin", "Corvin Packaging Solutions", "PL", "approved", "corvin-pack.example"),
-    S("tessler", "Tessler Hydraulics Inc.", "US", "pending_review", "tessler-hyd.example"),
+    S(
+        "brandt",
+        "Brandt Fasteners GmbH",
+        "DE",
+        "approved",
+        "brandt-fasteners.example",
+        trusted=True,
+        credit_rating="A+",
+        payment_terms="Net 30",
+        incoterms="FOB",
+    ),
+    S(
+        "voltaris",
+        "Voltaris Electric Distribution",
+        "NL",
+        "approved",
+        "voltaris-dist.example",
+        trusted=True,
+        credit_rating="A",
+        payment_terms="Net 45",
+        incoterms="CIF",
+    ),
+    S(
+        "halden",
+        "Halden Safety Supply Ltd",
+        "GB",
+        "approved",
+        "halden-safety.example",
+        trusted=True,
+        credit_rating="A",
+        payment_terms="Net 30",
+        incoterms="FOB",
+    ),
+    S(
+        "corvin",
+        "Corvin Packaging Solutions",
+        "PL",
+        "approved",
+        "corvin-pack.example",
+        credit_rating="B",
+        payment_terms="Net 14",
+        incoterms="EXW",
+    ),
+    S(
+        "tessler",
+        "Tessler Hydraulics Inc.",
+        "US",
+        "pending_review",
+        "tessler-hyd.example",
+        credit_rating="B",
+        payment_terms="Net 60",
+        incoterms="FOB",
+    ),
     S("ardent", "Ardent Tools & Equipment", "US", "candidate", "ardent-tools.example"),
-    S("sunrise", "Sunrise Industrial Trading", "CN", "candidate", "sunrise-trading.example"),
+    S(
+        "sunrise",
+        "Sunrise Industrial Trading",
+        "CN",
+        "candidate",
+        "sunrise-trading.example",
+        credit_rating="C",
+        payment_terms="Prepayment",
+        incoterms="EXW",
+    ),
 ]
 
 # (product code, supplier key, price, currency, qty, moq, lead_days, quoted_on)

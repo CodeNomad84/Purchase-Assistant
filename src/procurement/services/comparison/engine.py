@@ -21,6 +21,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, ValidationError, condecimal
 
 from procurement.models.enums import SupplierStatus
+from procurement.schemas.catalog import INCOTERMS
 from procurement.schemas.comparison import (
     ComparisonResult,
     Criteria,
@@ -29,11 +30,13 @@ from procurement.schemas.comparison import (
     Flag,
     LinePrice,
     SourceValues,
+    SupplierTerms,
 )
 
 HUNDRED = Decimal(100)
 SCORE_QUANTUM = Decimal("0.0001")
 MAX_PAYMENT_TERMS = 500
+MAX_INCOTERMS = 50
 
 
 @dataclass(frozen=True)
@@ -52,6 +55,11 @@ class QuoteInput:
     payload: dict[str, Any]
     quotation_reference: str | None = None
     quoted_on: date | None = None
+    # Recorded by the buyer on the supplier record; shown beside the decision, never scored.
+    supplier_is_trusted: bool = False
+    supplier_credit_rating: str | None = None
+    supplier_payment_terms: str | None = None
+    supplier_incoterms: str | None = None
 
 
 @dataclass(frozen=True)
@@ -82,6 +90,20 @@ def payment_terms(payload: dict[str, Any]) -> str | None:
     if isinstance(value, str) and value.strip() and len(value) <= MAX_PAYMENT_TERMS:
         return value.strip()
     return None
+
+
+def incoterms(payload: dict[str, Any]) -> str | None:
+    """The delivery rule the quotation names, canonicalised, or None. Never inferred.
+
+    ``fob``, ``FOB Shanghai`` and ``F.O.B.`` all mean FOB; anything outside the four supported rules
+    (or a missing value) is None, so the UI shows "not stated" rather than a guess.
+    """
+    value = payload.get("incoterms")
+    if not isinstance(value, str) or not value.strip() or len(value) > MAX_INCOTERMS:
+        return None
+    normalized = value.strip().upper().replace(".", "")
+    rule = normalized[:3] if len(normalized) >= 3 else normalized
+    return rule if rule in INCOTERMS else None
 
 
 def _parsed_lines(
@@ -246,6 +268,9 @@ def evaluate(
             terms = payment_terms(q.payload)
             if terms is None:
                 flags.append(Flag.PAYMENT_TERMS_NOT_PROVIDED)
+            delivery = incoterms(q.payload)
+            if delivery is None:
+                flags.append(Flag.INCOTERMS_NOT_PROVIDED)
             if q.has_newer_revision:
                 flags.append(Flag.SUPERSEDED_REVISION)
             qty_differs, unit_differs = request_differences(q.payload, inquiry_lines)
@@ -271,6 +296,13 @@ def evaluate(
                         quoted_on=q.quoted_on,
                         valid_until=q.valid_until,
                         payment_terms=terms,
+                        incoterms=delivery,
+                    ),
+                    supplier_terms=SupplierTerms(
+                        is_trusted=q.supplier_is_trusted,
+                        credit_rating=q.supplier_credit_rating,
+                        payment_terms=q.supplier_payment_terms,
+                        incoterms=q.supplier_incoterms,
                     ),
                     price_score=ps,
                     lead_time_score=ls,

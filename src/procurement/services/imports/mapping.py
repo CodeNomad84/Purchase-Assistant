@@ -2,12 +2,19 @@
 
 Header recognition is deterministic (alias table). A header that matches several columns is
 reported as ambiguous and left unmapped: the user chooses, we never guess.
+
+Real documents label the same column in many ways (``Subject``, ``شرح کالا``, ``(Total) Qty``,
+``Model — Specifications``), so the alias table carries the variants that appear in practice and
+``_lookup`` also resolves two documented shapes: a parenthesised qualifier and a group prefix left
+by a flattened two-row header.
 """
 
+import re
 from collections.abc import Iterable, Mapping
 from typing import Final
 
 from procurement.legacy.columns import normalize_header
+from procurement.legacy.parsers.header import GROUP_JOIN
 
 FIELD_LABELS: Final[dict[str, str]] = {
     "name": "Product name",
@@ -37,20 +44,32 @@ _ALIASES: Final[dict[str, tuple[str, ...]]] = {
         "item",
         "article",
         "material name",
+        "subject",
+        "subject description",
         "نام",
         "نام کالا",
         "نام محصول",
         "کالا",
         "محصول",
+        "شرح کالا",
+        "موضوع",
     ),
     "description": (
         "description",
         "product description",
         "item description",
         "details",
+        "spec",
+        "specs",
+        "specification",
+        "specifications",
+        "technical spec",
+        "technical specification",
         "شرح",
         "توضیحات",
         "مشخصات",
+        "مشخصات فنی",
+        "شرح فنی",
     ),
     "product_code": (
         "product code",
@@ -59,6 +78,8 @@ _ALIASES: Final[dict[str, tuple[str, ...]]] = {
         "part number",
         "part no",
         "part",
+        "part nr",
+        "p/n",
         "item code",
         "item number",
         "article number",
@@ -68,17 +89,22 @@ _ALIASES: Final[dict[str, tuple[str, ...]]] = {
         "کد محصول",
         "شماره قطعه",
         "کد فنی",
+        "کد قطعه",
     ),
     "manufacturer": (
         "manufacturer",
         "brand",
+        "brand name",
         "make",
+        "maker",
+        "maker brand",
         "producer",
         "mfr",
         "سازنده",
         "برند",
         "تولید کننده",
         "کارخانه",
+        "ساخت",
     ),
     "model": ("model", "model number", "model no", "type", "مدل"),
     "category": (
@@ -97,6 +123,7 @@ _ALIASES: Final[dict[str, tuple[str, ...]]] = {
         "uom",
         "unit of measure",
         "unit of measurement",
+        "unit measure",
         "واحد",
         "واحد سنجش",
         "واحد اندازه گیری",
@@ -116,13 +143,26 @@ _ALIASES: Final[dict[str, tuple[str, ...]]] = {
         "price per unit",
         "quoted price",
         "net price",
+        "target price",
         "قیمت",
         "قیمت واحد",
         "قیمت هر واحد",
         "فی",
     ),
     "currency": ("currency", "curr", "ccy", "ارز", "واحد پول", "نوع ارز"),
-    "quantity": ("quantity", "qty", "quoted quantity", "quote quantity", "تعداد", "مقدار"),
+    "quantity": (
+        "quantity",
+        "qty",
+        "quoted quantity",
+        "quote quantity",
+        "total qty",
+        "qty total",
+        "total quantity",
+        "تعداد",
+        "مقدار",
+        "تعداد کل",
+        "مقدار کل",
+    ),
     "moq": ("moq", "minimum order quantity", "min order qty", "minimum order", "حداقل سفارش"),
     "lead_time_days": (
         "lead time",
@@ -147,17 +187,36 @@ _ALIASES: Final[dict[str, tuple[str, ...]]] = {
 _ALIAS_TO_FIELD: Final = {
     normalize_header(alias): field for field, aliases in _ALIASES.items() for alias in aliases
 }
+_PARENTHESES = re.compile(r"[()\[\]]+")
 
 
 class MappingError(ValueError):
     pass
 
 
+def _lookup(header: str) -> str | None:
+    """Canonical field for one header cell, or None.
+
+    Tried in order: the alias table as printed, the same text with parentheses removed (``(Total)
+    Qty`` -> ``total qty``), and the column name after a group prefix (``Specifications \u2014
+    Model`` -> ``model``). Nothing else is fuzzed: an unrecognised header stays unmapped.
+    """
+    field = _ALIAS_TO_FIELD.get(normalize_header(header))
+    if field is not None:
+        return field
+    field = _ALIAS_TO_FIELD.get(normalize_header(_PARENTHESES.sub(" ", header)))
+    if field is not None:
+        return field
+    if GROUP_JOIN in header:
+        return _ALIAS_TO_FIELD.get(normalize_header(header.rsplit(GROUP_JOIN, 1)[-1]))
+    return None
+
+
 def auto_map(headers: Iterable[str]) -> tuple[dict[str, str], dict[str, list[str]]]:
     """Returns (canonical field -> source header, ambiguous field -> candidate headers)."""
     found: dict[str, list[str]] = {}
     for header in headers:
-        field = _ALIAS_TO_FIELD.get(normalize_header(header))
+        field = _lookup(header)
         if field is not None:
             found.setdefault(field, []).append(header)
     fields = {f: hs[0] for f, hs in found.items() if len(hs) == 1}

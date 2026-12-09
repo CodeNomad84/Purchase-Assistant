@@ -524,12 +524,17 @@ async def test_permissions_tenancy_and_isolation_from_product_imports(
     await rfq(world)
     job = (await upload(world, csv_of(*acme()))).json()
     jid = job["id"]
-    for headers in (VIEWER, ADMIN):
-        assert (await upload(world, csv_of(*acme()), headers=headers)).status_code == 403
-        assert (await world.client.get(f"{IMP}/{jid}", headers=headers)).status_code == 403
-        assert (await world.client.get(IMP, headers=headers)).status_code == 403
-        assert (await confirm(world, job, headers)).status_code == 403
-        assert (await world.client.post(f"{IMP}/{jid}/cancel", headers=headers)).status_code == 403
+    # a viewer may not upload, read, list, confirm or cancel quotation imports
+    assert (await upload(world, csv_of(*acme()), headers=VIEWER)).status_code == 403
+    assert (await world.client.get(f"{IMP}/{jid}", headers=VIEWER)).status_code == 403
+    assert (await world.client.get(IMP, headers=VIEWER)).status_code == 403
+    assert (await confirm(world, job, VIEWER)).status_code == 403
+    assert (await world.client.post(f"{IMP}/{jid}/cancel", headers=VIEWER)).status_code == 403
+    # the organization admin holds the operational permissions by default: no 403 wall
+    admin_job = await upload(world, csv_of(*acme("ACM-ADMIN", "0.5")), headers=ADMIN)
+    assert admin_job.status_code == 201, admin_job.text
+    assert (await world.client.get(f"{IMP}/{jid}", headers=ADMIN)).status_code == 200
+    assert jid in {j["id"] for j in (await world.client.get(IMP, headers=ADMIN)).json()}
     outsider = await world.make_member("b@other.example", "Buyer / Purchaser", org=world.other_org)
     assert (await world.client.get(f"{IMP}/{jid}", headers=outsider)).status_code == 404
     assert (await confirm(world, job, outsider)).status_code == 404

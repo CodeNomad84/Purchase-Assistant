@@ -48,7 +48,7 @@ test("Persian stays available and right-to-left", () => {
 });
 
 test("every UI message section keeps the same shape in English and Persian", () => {
-  for (const section of ["app", "nav", "dashboard", "discovery", "history", "settings", "time", "upload", "catalog", "errors", "admin", "platform", "passwordPolicy", "passwordReset", "comparison", "review", "quotations", "rfqs", "customers", "salesRequests", "customerQuotes"]) {
+  for (const section of ["app", "nav", "dashboard", "assistant", "discovery", "history", "settings", "time", "upload", "catalog", "errors", "admin", "platform", "passwordPolicy", "passwordReset", "comparison", "review", "quotations", "rfqs", "customers", "salesRequests", "customerQuotes"]) {
     // upload.issues / upload.flags are intentionally empty in English (server text is English).
     const strip = (o) => Object.fromEntries(Object.entries(o).filter(([k]) => k !== "issues" && k !== "flags"));
     // quotations.imp.issues: same convention (English falls back to the server's English text).
@@ -115,14 +115,18 @@ test("stored personal language values are validated, never trusted", () => {
 });
 
 const intl = {
-  schema_version: 1, operating_profile: "international", language: "en", region: "US", time_zone: "UTC",
-  default_currency: "EUR", date_format: "locale", number_format: "locale",
+  schema_version: 1, operating_profile: "international", second_profile: null, language: "en",
+  region: "US", time_zone: "UTC", default_currency: "EUR", price_denomination: "currency",
+  date_format: "locale", number_format: "locale",
   business_capabilities: { sales_enabled: false, procurement_enabled: true },
 };
 const iran = {
   ...intl, operating_profile: "iran", language: "fa", region: "IR", time_zone: "Asia/Tehran",
   default_currency: "IRR", date_format: "persian", number_format: "persian",
   business_capabilities: { sales_enabled: true, procurement_enabled: true },
+};
+const retail = {
+  ...iran, operating_profile: "iran_retail", price_denomination: "toman",
 };
 
 test("applying a profile never changes the stored currency or capabilities implicitly", () => {
@@ -136,6 +140,21 @@ test("applying a profile never changes the stored currency or capabilities impli
   assert.equal(sameSettings(intl, { ...intl }), true);
   assert.equal(sameSettings(intl, next), false);
 });
+
+test("a second business profile survives a preset change but never duplicates the primary", () => {
+  const dual = { ...intl, operating_profile: "custom", second_profile: "iran_retail", price_denomination: "toman" };
+  const kept = applyPreset(dual, iran, { applyCurrency: false });
+  assert.equal(kept.second_profile, "iran_retail"); // a business decision is not lost by a click
+  assert.equal(kept.price_denomination, "toman");
+  // Choosing the profile that is already the second line clears it instead of colliding.
+  assert.equal(applyPreset(dual, retail, { applyCurrency: false }).second_profile, null);
+  assert.equal(applyPreset({ ...dual, second_profile: "iran" }, retail, {}).second_profile, "iran");
+  // Toman display only survives while an Iranian line remains; the server rejects it otherwise.
+  const dropped = applyPreset({ ...dual, second_profile: null }, intl, { applyCurrency: false });
+  assert.equal(dropped.second_profile, null);
+  assert.equal(dropped.price_denomination, "currency");
+});
+
 
 test("number formats follow the organization preference", () => {
   assert.equal(formatAmount("1234567.5", "en", "western"), "1,234,567.5");

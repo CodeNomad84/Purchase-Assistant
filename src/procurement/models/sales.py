@@ -28,6 +28,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from procurement.db.base import (
     MONEY_PRECISION,
     MONEY_SCALE,
+    QUANTITY_SCALE,
     Base,
     created_at_col,
     enum_type,
@@ -91,6 +92,9 @@ class SalesRequest(Base):
     )
     version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     currency: Mapped[str | None] = mapped_column(String(3))
+    # Confidential: visible to the member who created it and to the executive level
+    # (``confidential.read_all``) only. Never a substitute for an authorization check.
+    is_private: Mapped[bool] = mapped_column(default=False, server_default="false")
     is_demo: Mapped[bool] = mapped_column(default=False, server_default="false")
     created_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="RESTRICT")
@@ -183,4 +187,99 @@ class CustomerQuoteRevision(Base):
             name="validity_order",
         ),
         Index("ix_customer_quote_revisions_org_quote", "organization_id", "customer_quote_id"),
+    )
+
+
+class SalesRequestItem(Base):
+    """One line of the customer's ask, extracted from an uploaded request document.
+
+    Extraction is deterministic (the same CSV/XLSX parsers as supplier imports) and never infers a
+    quantity, unit or price that is not present in the file.
+    """
+
+    __tablename__ = "sales_request_items"
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    organization_id: Mapped[uuid.UUID] = _org()
+    sales_request_id: Mapped[uuid.UUID]
+    source_document_id: Mapped[uuid.UUID | None]
+    line_number: Mapped[int] = mapped_column(Integer)
+    name: Mapped[str] = mapped_column(String(300))
+    normalized_name: Mapped[str] = mapped_column(String(300))
+    product_code: Mapped[str | None] = mapped_column(String(100))
+    manufacturer: Mapped[str | None] = mapped_column(String(200))
+    model: Mapped[str | None] = mapped_column(String(200))
+    quantity: Mapped[Decimal | None] = mapped_column(Numeric(MONEY_PRECISION, QUANTITY_SCALE))
+    unit: Mapped[str | None] = mapped_column(String(32))
+    # Outcome of the supplier search this line triggered: the stored (immutable) search run, when
+    # it completed, and the error code when it did not. A NULL ``searched_at`` means "not searched
+    # yet"; it never means "no suppliers exist".
+    search_cache_id: Mapped[uuid.UUID | None]
+    searched_at: Mapped[datetime | None]
+    search_error: Mapped[str | None] = mapped_column(String(200))
+    created_at: Mapped[datetime] = created_at_col()
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "sales_request_id"],
+            ["sales_requests.organization_id", "sales_requests.id"],
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "search_cache_id"],
+            ["search_caches.organization_id", "search_caches.id"],
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "source_document_id"],
+            ["source_documents.organization_id", "source_documents.id"],
+        ),
+        UniqueConstraint("organization_id", "id"),
+        UniqueConstraint("organization_id", "sales_request_id", "line_number"),
+        CheckConstraint("length(trim(name)) > 0", name="name_not_blank"),
+        CheckConstraint("line_number >= 1", name="line_number_positive"),
+        CheckConstraint("quantity IS NULL OR quantity > 0", name="quantity_positive"),
+        Index("ix_sales_request_items_org_request", "organization_id", "sales_request_id"),
+    )
+
+
+class SalesRequestItemCandidate(Base):
+    """A discovered supplier candidate linked to one requested line.
+
+    The observation itself lives in the immutable search cache; this row only records which stored
+    result was linked to which requested line, so nothing is copied or re-computed here.
+    """
+
+    __tablename__ = "sales_request_item_candidates"
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    organization_id: Mapped[uuid.UUID] = _org()
+    sales_request_item_id: Mapped[uuid.UUID]
+    search_cache_id: Mapped[uuid.UUID]
+    search_cache_result_id: Mapped[uuid.UUID]
+    rank: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    created_at: Mapped[datetime] = created_at_col()
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "sales_request_item_id"],
+            ["sales_request_items.organization_id", "sales_request_items.id"],
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "search_cache_id"],
+            ["search_caches.organization_id", "search_caches.id"],
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "search_cache_result_id"],
+            ["search_cache_results.organization_id", "search_cache_results.id"],
+            ondelete="CASCADE",
+        ),
+        UniqueConstraint("organization_id", "id"),
+        UniqueConstraint("organization_id", "sales_request_item_id", "search_cache_result_id"),
+        CheckConstraint("rank >= 1", name="rank_positive"),
+        Index(
+            "ix_sales_request_item_candidates_org_item",
+            "organization_id",
+            "sales_request_item_id",
+        ),
     )

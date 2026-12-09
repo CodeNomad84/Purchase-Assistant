@@ -7,7 +7,6 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const pages = [
-  "page.tsx",
   "discovery/page.tsx",
   "history/page.tsx",
   "settings/page.tsx",
@@ -33,11 +32,28 @@ const pages = [
   "customer-quotes/[id]/page.tsx",
 ];
 const read = (p) => readFileSync(fileURLToPath(new URL(`../src/app/${p}`, import.meta.url)), "utf8");
+// The landing page is a thin wrapper around this component; the loader (and its effects) moved
+// there, so the guard follows the code that actually fetches.
+const readComponent = (p) =>
+  readFileSync(fileURLToPath(new URL(`../src/components/${p}`, import.meta.url)), "utf8");
 
-for (const page of pages) {
+// Two spellings of the same thing: an inline effect body, and a named loader. Both must keep
+// translations out of the dependency list.
+const DEP_LISTS = [
+  /\},\s*\[([^\]]*)\]\s*\)/g,
+  /useEffect\(\s*[A-Za-z_$][\w$]*\s*,\s*\[([^\]]*)\]\s*\)/g,
+];
+const depLists = (source) => DEP_LISTS.flatMap((re) => [...source.matchAll(re)].map((m) => m[1]));
+
+const subjects = [
+  ...pages.map((p) => [p, () => read(p)]),
+  ["components/CommandCenter.tsx", () => readComponent("CommandCenter.tsx")],
+];
+
+for (const [page, load] of subjects) {
   test(`${page}: effect dependency arrays exclude translations`, () => {
-    const source = read(page);
-    const deps = [...source.matchAll(/\}, \[([^\]]*)\]\);/g)].map((m) => m[1]);
+    const source = load();
+    const deps = depLists(source);
     assert.ok(deps.length > 0);
     for (const list of deps) {
       assert.doesNotMatch(list, /(^|[\s,])(m|t)([\s,]|$)/, `dependency list [${list}] has translations`);

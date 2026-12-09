@@ -4,9 +4,15 @@
     python -m procurement.platform_cli set-password user@example.com [--generate]
     python -m procurement.platform_cli revoke user@example.com
     python -m procurement.platform_cli list
+    python -m procurement.platform_cli sync-roles
 
 This is the ONLY way to create a platform administrator: there is no API for it and no identity
 provider claim confers it. Every change is written to the append-only ``platform_audit_events``.
+
+``sync-roles`` is the operator step after a deployment that adds a permission (for example
+``confidential.read_all``): it materializes the global permission catalogue and extends every
+organization's template roles with what the catalogue now requires. It only ever adds, so it is
+safe to re-run.
 """
 
 import argparse
@@ -20,9 +26,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from procurement.core.config import Settings, get_settings
 from procurement.core.passwords import generate_temporary_password, password_issues
 from procurement.db.session import create_engine, create_sessionmaker
-from procurement.models import PlatformAdmin, PlatformAuditEvent, User
+from procurement.models import Organization, PlatformAdmin, PlatformAuditEvent, User
+from procurement.services.administration.catalogue import sync_role_templates
 from procurement.services.administration.credentials import PasswordManager
 from procurement.services.administration.dex_store import DexPasswordStore
+
+
+async def _sync_roles(session: AsyncSession) -> int:
+    """Extend every organization's template roles with the current permission catalogue."""
+    org_ids = list((await session.execute(select(Organization.id))).scalars())
+    for org_id in org_ids:
+        await sync_role_templates(session, org_id)
+    await session.commit()
+    print(f"role templates synchronized for {len(org_ids)} organization(s)")
+    return 0
 
 
 async def _set_password(session: AsyncSession, args: argparse.Namespace, settings: Settings) -> int:
@@ -117,6 +134,8 @@ async def run(args: argparse.Namespace) -> int:
                 for email in rows:
                     print(email)
                 return 0
+            if args.command == "sync-roles":
+                return await _sync_roles(session)
             email = args.email.strip().lower()
             user = (
                 await session.execute(select(User).where(User.email == email))
@@ -183,6 +202,7 @@ def main() -> None:
     revoke = sub.add_parser("revoke")
     revoke.add_argument("email")
     sub.add_parser("list")
+    sub.add_parser("sync-roles")
     password = sub.add_parser("set-password")
     password.add_argument("email")
     password.add_argument("--display-name")
